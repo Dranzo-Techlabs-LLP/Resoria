@@ -9,14 +9,16 @@ import { AgentsSettings } from '../components/config/AgentsSettings'
 import { NamedListSettings } from '../components/config/NamedListSettings'
 import { MenuSettings } from '../components/config/MenuSettings'
 import { HallRatesSettings } from '../components/config/HallRatesSettings'
+import { RoomPricingSettings } from '../components/config/RoomPricingSettings'
 import { sameName } from '../components/config/kit'
 import { RoomsSettings } from './Rooms'
 import { InvoiceSettingsSection } from './Invoice'
 
-type TabKey = 'rooms' | 'agents' | 'ota' | 'referrers' | 'menu' | 'hall' | 'inventory' | 'departments' | 'invoice'
+type TabKey = 'rooms' | 'pricing' | 'agents' | 'ota' | 'referrers' | 'menu' | 'hall' | 'inventory' | 'departments' | 'invoice'
 
 const TABS: TabDef<TabKey>[] = [
   { key: 'rooms', label: 'Rooms' },
+  { key: 'pricing', label: 'Room pricing' },
   { key: 'agents', label: 'B2B agents' },
   { key: 'ota', label: 'OTA platforms' },
   { key: 'referrers', label: 'Management referrals' },
@@ -45,6 +47,7 @@ export function Configuration() {
       <TabBar tabs={tabs} active={active} label="Configuration sections" />
 
       {active === 'rooms' && <RoomsSettings />}
+      {active === 'pricing' && <RoomPricingSettings />}
       {active === 'agents' && <AgentsSettings canEdit={canConfig} />}
       {active === 'ota' && (
         <NamedListSettings

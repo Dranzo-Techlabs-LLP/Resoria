@@ -10,6 +10,7 @@ import { effectiveRate, useStore } from '../../data/store'
 import { api, openFile, readFileUpload, type BookingWrite, type FileUpload } from '../../lib/api'
 import { PAY_METHODS, addDays, agentCommission, isCancelled, isInHouse, nightsOf, roomPaid, sourceType } from '../../lib/booking'
 import { FULL_PROPERTY, ROOM_NAMES, bookingRooms, roomCapacity } from '../../lib/config'
+import { describeCounts, priceStay } from '../../lib/pricing'
 import { fmtDateShort, formatINR } from '../../lib/format'
 import { ChoiceChips, MultiChips } from '../ui/Chips'
 import { bigPrimaryBtnCls, capsLabelCls, cardTitleCls, fieldAreaCls, fieldCls, labelCls, refCardCls } from '../styles'
@@ -49,10 +50,9 @@ interface FormState {
   notes: string
 }
 
-/** Room amount for the chosen rooms and dates: Σ nightly rate × nights. */
+/** Room amount for the chosen rooms and dates, night by night (Configuration → Room pricing); 0 when a night has no rate. */
 function calcTotal(data: AppData, rooms: string[], checkIn: string, checkOut: string): number {
-  if (!checkIn || !checkOut || checkOut <= checkIn) return 0
-  return rooms.reduce((s, r) => s + effectiveRate(r, data), 0) * nightsOf({ checkIn, checkOut })
+  return priceStay(data, rooms, checkIn, checkOut).total
 }
 
 function initialState(data: AppData, booking?: Booking, room?: string, checkIn?: string): FormState {
@@ -139,7 +139,12 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
   const nights = datesOk ? nightsOf(f) : 0
   const rooms = ROOM_NAMES.filter((r) => f.rooms.includes(r)) // ROOMS order
   const villa = booking?.villa === FULL_PROPERTY && rooms.length === ROOM_NAMES.length ? FULL_PROPERTY : rooms.join(', ')
-  const calculated = calcTotal(data, rooms, f.checkIn, f.checkOut)
+  const roomsKey = rooms.join('|')
+  const pricing = useMemo(
+    () => priceStay(data, roomsKey ? roomsKey.split('|') : [], f.checkIn, f.checkOut),
+    [data, roomsKey, f.checkIn, f.checkOut],
+  )
+  const calculated = pricing.total
   const totalStr = f.totalManual ? f.total : calculated > 0 ? String(calculated) : ''
   const total = Number(totalStr || 0)
   const advance = Number(f.advance || 0)
@@ -161,8 +166,12 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
   // "Book all rooms": every room that's free for the chosen dates
   const freeRooms = ROOM_NAMES.filter((r) => !taken.has(r))
   const allFreeChosen = freeRooms.length > 0 && freeRooms.every((r) => rooms.includes(r))
-  // Nightly rate of each room as booked (kept for rooms already on the booking): splits a group booking by room
-  const rateOf = (r: string) => booking?.roomRates?.[r] ?? effectiveRate(r, data)
+  // Nightly rate of each room (its average over the stay): splits a group booking's revenue by room.
+  // An edit that keeps the dates keeps the rates the booking was made with.
+  const stayUnchanged = !!booking && booking.checkIn === f.checkIn && booking.checkOut === f.checkOut
+  const priced = (r: string) => pricing.rooms.find((x) => x.room === r)
+  const rateOf = (r: string) =>
+    (stayUnchanged ? booking?.roomRates?.[r] : undefined) ?? (priced(r)?.unpriced === 0 ? priced(r)!.average : effectiveRate(r, data))
 
   const capacity = rooms.reduce((s, r) => s + (data.villaOverrides[r]?.maxGuests ?? roomCapacity(r).max), 0)
   const overCapacity = rooms.length > 0 && adults + kids > capacity
@@ -312,9 +321,11 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
       </>
     )
   } else if (!f.totalManual && calculated > 0) {
-    totalHint = `Room rate × ${plural(nights, 'night', 'nights')}`
+    totalHint = describeCounts(pricing.counts, rooms.length > 1) || `Room rate × ${plural(nights, 'night', 'nights')}`
   } else if (rooms.length && datesOk && calculated === 0) {
-    totalHint = 'No room rate set in Configuration → Rooms. Enter the amount.'
+    totalHint = pricing.missing.length
+      ? `No rate for ${joinList(pricing.missing)} on ${pricing.missing.length === 1 && pricing.rooms.find((x) => x.room === pricing.missing[0])!.unpriced < nights ? 'some of these nights' : 'these nights'}. Set it in Configuration → Room pricing, or enter the amount.`
+      : 'No room rate set in Configuration → Room pricing. Enter the amount.'
   }
 
   return (
@@ -498,12 +509,18 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
             <SummaryRow label={rooms.length > 1 ? `Rooms (${rooms.length})` : 'Room'} value={roomText} />
             {rooms.length > 1 && datesOk && calculated > 0 && (
               <ul className="space-y-1 rounded-xl bg-canvas px-3 py-2.5 text-[13px] text-slate-600" aria-label="Room-wise amount">
-                {rooms.map((r) => (
-                  <li key={r} className="flex justify-between gap-3">
-                    <span className="min-w-0 truncate">{r} <span className="nums text-slate-500">· {formatINR(rateOf(r))} × {nights}</span></span>
-                    <span className="nums shrink-0 font-medium text-dark">{formatINR(rateOf(r) * nights)}</span>
-                  </li>
-                ))}
+                {rooms.map((r) => {
+                  const p = priced(r)
+                  const amount = p?.amount ?? 0
+                  // one rate for every night reads "₹4,000 × 2"; mixed weekday / weekend / seasonal nights show the night count
+                  const even = !!p && p.uniform
+                  return (
+                    <li key={r} className="flex justify-between gap-3">
+                      <span className="min-w-0 truncate">{r} <span className="nums text-slate-500">· {even ? `${formatINR(p!.average)} × ${nights}` : plural(nights, 'night', 'nights')}</span></span>
+                      <span className="nums shrink-0 font-medium text-dark">{formatINR(amount)}</span>
+                    </li>
+                  )
+                })}
               </ul>
             )}
             <SummaryRow label="Stay" value={stayText} />

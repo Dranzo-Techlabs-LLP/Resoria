@@ -761,10 +761,19 @@ function next_number(string $name): int {
 
 // ---------------- Configuration lists ----------------
 
-const SETTINGS_KEYS = ['agents', 'otaPlatforms', 'referrers', 'menuItems', 'hallRates', 'departments'];
+const SETTINGS_KEYS = ['agents', 'otaPlatforms', 'referrers', 'menuItems', 'hallRates', 'departments',
+                       'standardRates', 'seasonalRates', 'weekendNights'];
+
+// Room pricing (Configuration → Room pricing): rates are set per room category
+const ROOM_CATEGORIES = ['Premium', 'Suite Rooms', 'Dormitory', 'Party Hall'];
+/** Nights priced at the weekend rate until changed: Friday and Saturday (0 = Sunday … 6 = Saturday). */
+const DEFAULT_WEEKEND_NIGHTS = [5, 6];
+/** Settings that are room prices: edited with the room-settings right, like the per-room base rate. */
+const PRICING_KEYS = ['standardRates', 'seasonalRates', 'weekendNights'];
 
 function settings_payload(): array {
   $out = array_fill_keys(SETTINGS_KEYS, []);
+  $out['weekendNights'] = DEFAULT_WEEKEND_NIGHTS; // until saved (an empty list = no weekend pricing)
   foreach (db()->query('SELECT k, v FROM app_settings')->fetchAll() as $r) {
     if (in_array($r['k'], SETTINGS_KEYS, true)) $out[$r['k']] = json_decode($r['v'], true) ?: [];
   }
@@ -782,6 +791,64 @@ function clean_settings(string $key, $value): array {
   $id = fn($v) => preg_match('/^[\w-]{1,40}$/', (string)$v) ? (string)$v : gen_id('c');
   $out = [];
   $seen = [];
+  if ($key === 'weekendNights') {
+    foreach ($value as $d) {
+      if (!is_int($d) || $d < 0 || $d > 6) fail('Weekend nights must be days of the week (0 = Sunday to 6 = Saturday).');
+    }
+    $out = array_values(array_unique($value));
+    sort($out);
+    return $out;
+  }
+  // A whole-rupee rate: optional ones may be empty (0 = not set), required ones must be more than ₹0
+  $rate = function ($v, string $what, bool $required): int {
+    if (($v === null || $v === '') && !$required) return 0;
+    if (!(is_int($v) || (is_string($v) && preg_match('/^\d{1,9}$/', $v)) || (is_float($v) && is_finite($v) && floor($v) === $v))) {
+      fail("Enter the $what in whole rupees.");
+    }
+    $n = (int)$v;
+    if ($n < 0 || $n > 10000000) fail("Enter the $what between ₹0 and ₹1,00,00,000.");
+    if ($required && $n < 1) fail("Enter the $what (more than ₹0).");
+    return $n;
+  };
+  $date = fn($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)
+    && checkdate((int)substr($v, 5, 2), (int)substr($v, 8, 2), (int)substr($v, 0, 4));
+  $catOrder = fn(string $c) => (int)array_search($c, ROOM_CATEGORIES, true);
+  if ($key === 'standardRates') {
+    foreach ($value as $row) {
+      if (!is_array($row)) fail('Invalid list entry.');
+      $cat = (string)($row['category'] ?? '');
+      if (!in_array($cat, ROOM_CATEGORIES, true)) fail('Unknown room category.');
+      if (isset($seen[$cat])) fail("{$cat} is listed twice.");
+      $seen[$cat] = 1;
+      $out[] = ['category' => $cat, 'weekday' => $rate($row['weekday'] ?? null, "{$cat} weekday rate", false),
+                'weekend' => $rate($row['weekend'] ?? null, "{$cat} weekend rate", false)];
+    }
+    usort($out, fn($a, $b) => $catOrder($a['category']) <=> $catOrder($b['category']));
+    return $out;
+  }
+  if ($key === 'seasonalRates') {
+    foreach ($value as $row) {
+      if (!is_array($row)) fail('Invalid list entry.');
+      $cat = (string)($row['category'] ?? '');
+      if (!in_array($cat, ROOM_CATEGORIES, true)) fail('Choose the room category of each season.');
+      $name = $str($row['name'] ?? '', 80);
+      if ($name === '') fail('Give each season a name, e.g. Christmas & New Year.');
+      $from = $row['from'] ?? '';
+      $to = $row['to'] ?? '';
+      if (!$date($from) || !$date($to)) fail("Enter the start and end dates of {$name}.");
+      if ($to < $from) fail("{$name} ends before it starts.");
+      // One seasonal rate per night and category
+      foreach ($out as $o) {
+        if ($o['category'] === $cat && $from <= $o['to'] && $o['from'] <= $to) {
+          fail("{$name} overlaps {$o['name']} for {$cat}. Change the dates so they don't overlap.");
+        }
+      }
+      $out[] = ['id' => $id($row['id'] ?? ''), 'category' => $cat, 'name' => $name, 'from' => $from, 'to' => $to,
+                'rate' => $rate($row['rate'] ?? null, "rate for {$name}", true)];
+    }
+    usort($out, fn($a, $b) => [$catOrder($a['category']), $a['from']] <=> [$catOrder($b['category']), $b['from']]);
+    return $out;
+  }
   foreach ($value as $row) {
     if ($key === 'departments') {
       $name = $str($row, 60);

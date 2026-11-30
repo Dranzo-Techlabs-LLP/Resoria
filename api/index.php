@@ -567,9 +567,10 @@ try {
 
   // ---------- Configuration lists ----------
   if ($method === 'PUT' && count($seg) === 2 && $seg[0] === 'settings') {
-    require_right($me, 'manage_config');
     $key = $seg[1];
     if (!in_array($key, SETTINGS_KEYS, true)) fail('Unknown setting.', 404);
+    // Room prices go with the room settings (like the per-room base rate); the other lists with configuration
+    require_right($me, in_array($key, PRICING_KEYS, true) ? 'edit_villas' : 'manage_config');
     $clean = clean_settings($key, body()['value'] ?? null);
     db()->prepare('INSERT INTO app_settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)')
         ->execute([$key, json_encode($clean, JSON_UNESCAPED_UNICODE)]);

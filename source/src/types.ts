@@ -161,6 +161,21 @@ export interface HallRate {
   hours: number // 1, 2, 3…
   price: number
 }
+/** Standard nightly price of a room category (Configuration → Room pricing). 0 = not set. */
+export interface StandardRate {
+  category: string // a room category: Premium, Suite Rooms, Dormitory, Party Hall
+  weekday: number
+  weekend: number
+}
+/** A seasonal nightly price for one room category, for the nights from `from` to `to` (both included). */
+export interface SeasonalRate {
+  id: string
+  category: string
+  name: string // e.g. Christmas & New Year
+  from: string // YYYY-MM-DD, first night
+  to: string // YYYY-MM-DD, last night
+  rate: number
+}
 export interface AppSettings {
   agents: Agent[]
   otaPlatforms: NamedOption[]
@@ -168,6 +183,9 @@ export interface AppSettings {
   menuItems: MenuItem[]
   hallRates: HallRate[] // Conference Hall pricing by duration
   departments: string[] // inventory usage departments
+  standardRates: StandardRate[] // weekday / weekend price per room category
+  seasonalRates: SeasonalRate[] // dated prices per room category; win over weekday / weekend
+  weekendNights: number[] // nights priced at the weekend rate (0 = Sunday … 6 = Saturday)
 }
 export type SettingsKey = keyof AppSettings
 

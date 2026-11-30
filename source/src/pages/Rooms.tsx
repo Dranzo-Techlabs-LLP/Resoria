@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Pencil } from 'lucide-react'
 import { can, useAuth } from '../auth/AuthContext'
 import { effectiveRate, useStore } from '../data/store'
@@ -93,14 +94,14 @@ function RoomCard({ r, canEdit }: { r: RoomConfig; canEdit: boolean }) {
 
       {!editing ? (
         <div className="mt-3 divide-y divide-[#eee8dc]">
-          <DetailRow label="Base rate" value={<span className="nums">{rate > 0 ? `${formatINR(rate)} / night` : 'Not set'}</span>} />
+          <DetailRow label="Base rate (fallback)" value={<span className="nums">{rate > 0 ? `${formatINR(rate)} / night` : 'Not set'}</span>} />
           <DetailRow label="Capacity" value={minGuests === maxGuests ? plural(maxGuests, 'guest') : `${minGuests}–${maxGuests} guests`} />
           {notes && <p className="pt-2 text-sm text-slate-600">{notes}</p>}
         </div>
       ) : (
         <div className="mt-4 space-y-3">
           <label className="block">
-            <span className={labelCls}>Base rate (₹ / night)</span>
+            <span className={labelCls}>Base rate (₹ / night, fallback)</span>
             <input type="number" inputMode="numeric" min={0} value={rateInput} onChange={(e) => setRateInput(e.target.value)} className={fieldCls} />
           </label>
           {r.editableCapacity && (
@@ -132,7 +133,9 @@ export function RoomsSettings() {
     <div className="space-y-7">
       <LegacyRooms />
       <p className="text-[15px] text-slate-600">
-        The base rate is the nightly price used to work out the room amount on a new booking.
+        Nightly prices are set per room category in{' '}
+        <Link to="/configuration?tab=pricing" className="font-medium text-dark underline underline-offset-2">Room pricing</Link>{' '}
+        (weekday, weekend and seasonal rates). A room's base rate here is only used when its category has no standard rate there.
         {!canEdit && ' You have read-only access to room settings.'}
       </p>
       {roomsByCategory().map((g) => (
