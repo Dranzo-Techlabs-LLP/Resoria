@@ -13,6 +13,9 @@ import { BookingBills } from './pages/BookingBills'
 import { BookingDetail } from './pages/BookingDetail'
 import { Accounting } from './pages/Accounting'
 import { Expenses } from './pages/Expenses'
+import { ExpenseForm } from './pages/ExpenseForm'
+import { ExpenseDetail } from './pages/ExpenseDetail'
+import { AgentDetails, VendorDetails } from './pages/PayeeDetails'
 import { Reports } from './pages/Reports'
 import { UsersAndRoles } from './pages/UsersAndRoles'
 import { Configuration } from './pages/Configuration'
@@ -49,6 +52,12 @@ export default function App() {
           <Route path="calendar" element={<RequireRight right="view_calendar"><Calendar /></RequireRight>} />
           <Route path="calendar/:date" element={<RequireRight right="view_calendar"><RoomAvailability /></RequireRight>} />
           <Route path="expenses" element={<RequireRight right="view_expenses"><Expenses /></RequireRight>} />
+          <Route path="expenses/new" element={<RequireRight right="edit_expenses"><ExpenseForm /></RequireRight>} />
+          <Route path="expenses/commission/:ref" element={<RequireRight right="view_expenses"><ExpenseDetail /></RequireRight>} />
+          <Route path="expenses/vendors/:name" element={<RequireRight right="view_expenses"><VendorDetails /></RequireRight>} />
+          <Route path="expenses/agents/:name" element={<RequireRight right="view_expenses"><AgentDetails /></RequireRight>} />
+          <Route path="expenses/:id/edit" element={<RequireRight right="edit_expenses"><ExpenseForm key="edit" /></RequireRight>} />
+          <Route path="expenses/:id" element={<RequireRight right="view_expenses"><ExpenseDetail /></RequireRight>} />
           <Route path="inventory" element={<RequireRight right="view_inventory"><InventoryOverview /></RequireRight>} />
           <Route path="inventory/add-stock" element={<RequireRight right="edit_inventory"><AddStock /></RequireRight>} />
           <Route path="inventory/record-usage" element={<RequireRight right="edit_inventory"><RecordUsage /></RequireRight>} />

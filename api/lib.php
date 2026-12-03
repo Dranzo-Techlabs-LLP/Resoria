@@ -169,14 +169,126 @@ function primary_room(string $villa): string {
   return $villa;
 }
 
-/** An expenses row as the app sees it. */
-function expense_shape(array $e): array {
+/** An expenses row as the app sees it. $payments: its expense_payments rows (expenses entered on the Expenses page). */
+function expense_shape(array $e, ?array $payments = null): array {
+  if ($payments === null) {
+    $st = db()->prepare('SELECT * FROM expense_payments WHERE expense_id = ? ORDER BY date ASC, seq ASC');
+    try { $st->execute([$e['id']]); $payments = $st->fetchAll(); } catch (\Throwable $x) { $payments = []; }
+  }
+  $details = json_decode((string)($e['details'] ?? ''), true);
   return [
     'id' => $e['id'], 'date' => $e['date'], 'category' => $e['category'], 'villa' => $e['villa'],
     'bookingRef' => $e['booking_ref'] ?? null, 'description' => $e['description'], 'amount' => (int)$e['amount'],
     'external' => (int)($e['external'] ?? 0) === 1, // B2B commission collected externally (false before the migration)
     'sourceRef' => $e['source_ref'] ?? null,         // e.g. PUR-00003 (inventory purchase)
+    'no' => $e['expense_no'] ?? null,                // EXP-0001
+    'vendorId' => $e['vendor_id'] ?? null,
+    'payee' => $e['payee'] ?? '',                    // vendor / supplier / employee / agent name
+    'details' => is_array($details) ? (object)$details : (object)[],
+    'billName' => $e['bill_name'] ?? '',
+    'notes' => $e['notes'] ?? '',
+    'payMethod' => $e['pay_method'] ?? '',           // B2B commission payout: how it was paid
+    'payNo' => $e['pay_no'] ?? '',                   // B2B commission payout: PAY-0001
+    'createdAt' => $e['created_at'] ?? '',
+    'payments' => array_map(fn($p) => [
+      'id' => $p['id'], 'no' => $p['no'], 'date' => $p['date'], 'amount' => (int)$p['amount'], 'method' => $p['method'], 'createdAt' => $p['created_at'],
+    ], $payments),
   ];
+}
+
+function vendor_shape(array $v): array {
+  return [
+    'id' => $v['id'], 'name' => $v['name'], 'contactPerson' => $v['contact_person'] ?? '', 'phone' => $v['phone'],
+    'email' => $v['email'] ?? '', 'address' => $v['address'], 'createdAt' => $v['created_at'],
+  ];
+}
+
+/** Expense categories entered on the Expenses page (Inventory and B2B are created elsewhere). */
+const MANUAL_EXPENSE_CATEGORIES = ['Emp Salary', 'Laundry', 'Kitchen', 'Utilities', 'Maintenance', 'Transportation', 'Administrative', 'Marketing', 'Other'];
+
+function expense_no(): string {
+  return 'EXP-' . str_pad((string)next_number('EXP'), 4, '0', STR_PAD_LEFT);
+}
+function pay_no(): string {
+  return 'PAY-' . str_pad((string)next_number('PAY'), 4, '0', STR_PAD_LEFT);
+}
+
+/** Category fields of an expense (quantity, vehicle number…), checked against what the category needs. */
+function clean_expense_details(string $category, $raw): array {
+  $raw = is_array($raw) ? $raw : [];
+  $str = function (string $k, string $label, bool $required, int $max = 60) use ($raw): string {
+    $v = trim((string)($raw[$k] ?? ''));
+    if (is_array($raw[$k] ?? null)) fail("Invalid $label.");
+    if ($required && $v === '') fail("Enter the $label.");
+    return mb_substr($v, 0, $max);
+  };
+  $month = function (string $k, string $label) use ($raw): string {
+    $v = trim((string)($raw[$k] ?? ''));
+    if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $v)) fail("Choose the $label.");
+    return $v;
+  };
+  $qty = function (string $k, string $label, bool $whole) use ($raw): float {
+    $v = $raw[$k] ?? null;
+    if (!is_numeric($v) || (float)$v <= 0 || (float)$v > 1000000) fail("Enter the $label (more than 0).");
+    if ($whole && floor((float)$v) != (float)$v) fail("Enter the $label as a whole number.");
+    return $whole ? (int)$v : round((float)$v, 2);
+  };
+  switch ($category) {
+    case 'Emp Salary':
+      return ['employeeId' => $str('employeeId', 'employee ID', false, 20), 'employeeName' => $str('employeeName', 'employee name', true, 120),
+              'designation' => $str('designation', 'designation', false, 80), 'salaryMonth' => $month('salaryMonth', 'salary month')];
+    case 'Laundry':
+      return ['totalItems' => $qty('totalItems', 'total items', true)];
+    case 'Kitchen':
+      return ['foodCategory' => $str('foodCategory', 'food category', true), 'quantity' => $qty('quantity', 'quantity', false), 'unit' => $str('unit', 'unit', true, 20)];
+    case 'Utilities':
+      return ['utilityType' => $str('utilityType', 'utility type', true), 'billingPeriod' => $month('billingPeriod', 'billing period'),
+              'billNumber' => $str('billNumber', 'bill number', false, 40)];
+    case 'Maintenance':
+      return ['maintenanceType' => $str('maintenanceType', 'maintenance type', true)];
+    case 'Transportation':
+      return ['transportType' => $str('transportType', 'transport type', true), 'vehicleNumber' => mb_strtoupper($str('vehicleNumber', 'vehicle number', false, 20))];
+    case 'Administrative':
+      return ['expenseType' => $str('expenseType', 'expense type', true)];
+    case 'Marketing':
+      return ['marketingType' => $str('marketingType', 'marketing type', true)];
+  }
+  return [];
+}
+
+/**
+ * One-time move to the expenses flow (schema v7): old categories become the new ones, every expense gets an
+ * EXP number, expenses entered before payments existed count as paid in full on their date, inventory
+ * expenses take their supplier's name, and every payment gets a PAY number (in date order).
+ */
+function migrate_expenses_v7(): void {
+  $pdo = db();
+  foreach (['Food' => 'Kitchen', 'Staff' => 'Emp Salary', 'Cleaning' => 'Other', 'Supplies' => 'Other', 'Misc' => 'Other'] as $from => $to) {
+    $pdo->prepare('UPDATE expenses SET category = ? WHERE category = ?')->execute([$to, $from]);
+  }
+  $pdo->exec("UPDATE expenses e JOIN stock_purchases p ON p.ref = e.source_ref SET e.payee = p.supplier WHERE e.payee IS NULL");
+  // Older entries have no payment rows: they were recorded as money already spent
+  $old = $pdo->query("SELECT * FROM expenses WHERE category <> 'B2B Commission' AND source_ref IS NULL
+                      AND id NOT IN (SELECT expense_id FROM expense_payments)")->fetchAll();
+  foreach ($old as $e) {
+    if ((int)$e['amount'] <= 0) continue;
+    $pdo->prepare('INSERT INTO expense_payments (id, no, expense_id, date, amount, method, created_at) VALUES (?,?,?,?,?,?,?)')
+        ->execute([gen_id('xp'), '', $e['id'], $e['date'], (int)$e['amount'], '', now_dt()]);
+  }
+  // EXP numbers for every expense (B2B payouts are payments, not expenses), oldest first
+  foreach ($pdo->query("SELECT id FROM expenses WHERE category <> 'B2B Commission' AND (expense_no IS NULL OR expense_no = '') ORDER BY date ASC, id ASC")->fetchAll() as $r) {
+    $pdo->prepare('UPDATE expenses SET expense_no = ? WHERE id = ?')->execute([expense_no(), $r['id']]);
+  }
+  // PAY numbers for every payment that has none, oldest first, across expense, supplier and B2B payments
+  $pays = [];
+  foreach ($pdo->query("SELECT id, date, created_at FROM expense_payments WHERE no = ''")->fetchAll() as $p) $pays[] = ['t' => 'x', 'id' => $p['id'], 'd' => $p['date'] . ($p['created_at'] ?? '')];
+  foreach ($pdo->query('SELECT id, date, created_at FROM purchase_payments WHERE no IS NULL')->fetchAll() as $p) $pays[] = ['t' => 'p', 'id' => $p['id'], 'd' => $p['date'] . ($p['created_at'] ?? '')];
+  foreach ($pdo->query("SELECT id, date FROM expenses WHERE category = 'B2B Commission' AND (pay_no IS NULL OR pay_no = '')")->fetchAll() as $p) $pays[] = ['t' => 'b', 'id' => $p['id'], 'd' => $p['date']];
+  usort($pays, fn($a, $b) => strcmp($a['d'], $b['d']));
+  foreach ($pays as $p) {
+    $sql = ['x' => 'UPDATE expense_payments SET no = ? WHERE id = ?', 'p' => 'UPDATE purchase_payments SET no = ? WHERE id = ?', 'b' => 'UPDATE expenses SET pay_no = ? WHERE id = ?'][$p['t']];
+    $pdo->prepare($sql)->execute([pay_no(), $p['id']]);
+  }
 }
 
 /** An expense's category and linked booking as they are stored: "B2B Commission" in any letter case
@@ -349,7 +461,10 @@ function bootstrap_payload(): array {
   $eventsBy = $group('SELECT * FROM booking_events ORDER BY at ASC, seq ASC');
   $bk = array_map(fn($b) => booking_shape($b, $byRef[$b['ref']] ?? [], $chargesBy[$b['ref']] ?? [], $eventsBy[$b['ref']] ?? []), $bookings);
 
-  $expenses = array_map(fn($e) => expense_shape($e), $pdo->query('SELECT * FROM expenses ORDER BY date DESC, id DESC')->fetchAll());
+  $payBy = [];
+  foreach ($pdo->query('SELECT * FROM expense_payments ORDER BY date ASC, seq ASC')->fetchAll() as $p) $payBy[$p['expense_id']][] = $p;
+  $expenses = array_map(fn($e) => expense_shape($e, $payBy[$e['id']] ?? []), $pdo->query('SELECT * FROM expenses ORDER BY date DESC, id DESC')->fetchAll());
+  $vendors = array_map('Weland\\vendor_shape', $pdo->query('SELECT * FROM vendors ORDER BY name ASC')->fetchAll());
 
   $users = array_map(fn($u) => public_user($u), $pdo->query('SELECT * FROM users ORDER BY id ASC')->fetchAll());
 
@@ -371,6 +486,7 @@ function bootstrap_payload(): array {
   return [
     'bookings'      => $bk,
     'expenses'      => $expenses,
+    'vendors'       => $vendors,
     'users'         => $users,
     'roles'         => $roles,
     'invoice'       => $invoice,
@@ -387,7 +503,7 @@ function bootstrap_payload(): array {
 // ==================================================================
 
 /** Bump when ensure_schema() gains steps. */
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 function column_exists(string $table, string $col): bool {
   $st = db()->prepare('SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
@@ -585,6 +701,43 @@ function ensure_schema(bool $force = false): void {
   add_column('bookings', 'room_rates', 'TEXT NULL');
   add_column('invoice_settings', 'cancellation_policy', 'TEXT NULL');
   $pdo->prepare('UPDATE invoice_settings SET cancellation_policy = ? WHERE cancellation_policy IS NULL')->execute([DEFAULT_CANCELLATION_POLICY]);
+
+  // v7: expenses flow — numbered expenses (EXP-0001), vendors, payments with status, category details, bills
+  $pdo->exec("CREATE TABLE IF NOT EXISTS vendors (
+    id VARCHAR(20) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    contact_person VARCHAR(120) NULL,
+    phone VARCHAR(40) NOT NULL DEFAULT '',
+    email VARCHAR(160) NULL,
+    address VARCHAR(500) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+  $pdo->exec("CREATE TABLE IF NOT EXISTS expense_payments (
+    seq INT NOT NULL AUTO_INCREMENT UNIQUE,
+    id VARCHAR(32) PRIMARY KEY,
+    no VARCHAR(20) NOT NULL,
+    expense_id VARCHAR(32) NOT NULL,
+    date DATE NOT NULL,
+    amount INT NOT NULL,
+    method VARCHAR(20) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL,
+    INDEX (expense_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+  add_column('expenses', 'expense_no', 'VARCHAR(20) NULL');
+  add_column('expenses', 'vendor_id', 'VARCHAR(20) NULL');
+  add_column('expenses', 'payee', 'VARCHAR(120) NULL');
+  add_column('expenses', 'details', 'TEXT NULL');
+  add_column('expenses', 'bill_name', 'VARCHAR(255) NULL');
+  add_column('expenses', 'bill_path', 'VARCHAR(255) NULL');
+  add_column('expenses', 'notes', 'TEXT NULL');
+  add_column('expenses', 'pay_method', 'VARCHAR(20) NULL'); // B2B commission payouts
+  add_column('expenses', 'pay_no', 'VARCHAR(20) NULL');     // B2B commission payouts: PAY-0001
+  add_column('expenses', 'created_at', 'DATETIME NULL');
+  add_column('purchase_payments', 'no', 'VARCHAR(20) NULL');
+  if ($pdo->query("SELECT v FROM app_settings WHERE k = 'expenses_v7'")->fetchColumn() === false) {
+    migrate_expenses_v7();
+    $pdo->prepare("INSERT INTO app_settings (k, v) VALUES ('expenses_v7', '1')")->execute();
+  }
 
   $pdo->prepare("INSERT INTO app_settings (k, v) VALUES ('schema_version', ?) ON DUPLICATE KEY UPDATE v = VALUES(v)")
       ->execute([(string)SCHEMA_VERSION]);
@@ -878,6 +1031,12 @@ function clean_settings(string $key, $value): array {
       $val = $num($row['commissionValue'] ?? 0, 'commission');
       if ($type === 'percent' && $val > 100) fail('A percent commission can be at most 100.');
       $entry += ['commissionType' => $type, 'commissionValue' => $val, 'phone' => $str($row['phone'] ?? '', 40)];
+      // Profile shown on the agent's page (Expenses → B2B); the agent ID (AGT-001) is given once and kept
+      $email = $str($row['email'] ?? '', 160);
+      if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) fail("Enter a valid email for {$name}, or leave it blank.");
+      $code = is_string($row['code'] ?? null) && preg_match('/^AGT-\d{3,6}$/', $row['code']) ? $row['code']
+        : 'AGT-' . str_pad((string)next_number('AGT'), 3, '0', STR_PAD_LEFT);
+      $entry += ['contactPerson' => $str($row['contactPerson'] ?? '', 120), 'email' => $email, 'address' => $str($row['address'] ?? '', 300), 'code' => $code];
     }
     $out[] = $entry;
   }
@@ -896,7 +1055,7 @@ function inventory_payload(): array {
   $items = $pdo->query('SELECT * FROM inventory_items ORDER BY name ASC')->fetchAll();
   $payBy = [];
   foreach ($pdo->query('SELECT * FROM purchase_payments ORDER BY date ASC, seq ASC')->fetchAll() as $pp) {
-    $payBy[$pp['ref']][] = ['date' => $pp['date'], 'amount' => (int)$pp['amount'], 'method' => $pp['method'], 'createdAt' => $pp['created_at']];
+    $payBy[$pp['ref']][] = ['date' => $pp['date'], 'amount' => (int)$pp['amount'], 'method' => $pp['method'], 'createdAt' => $pp['created_at'], 'no' => $pp['no'] ?? ''];
   }
   $moves = $pdo->query('SELECT * FROM stock_movements ORDER BY date DESC, seq DESC')->fetchAll();
   $sum = [];

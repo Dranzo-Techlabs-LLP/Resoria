@@ -95,9 +95,55 @@ export interface Expense {
   villa: string
   bookingRef?: string
   description: string
-  amount: number
+  amount: number // total amount of the expense (for a B2B Commission row: the amount paid / collected)
   external?: boolean // B2B commission collected externally by the partner (not paid out by the resort)
   sourceRef?: string // e.g. PUR-00003: the inventory purchase that created this expense
+  no?: string // EXP-0001 (B2B commission payments have none: they are payments of a booking's commission)
+  vendorId?: string | null
+  payee?: string // vendor / supplier / employee / agent name
+  details?: ExpenseDetails
+  billName?: string
+  notes?: string
+  payMethod?: string // B2B commission payment: Cash / UPI / Card / Bank Transfer
+  payNo?: string // B2B commission payment: PAY-0001
+  createdAt?: string
+  payments?: ExpensePayment[] // Expenses-page expenses only; inventory expenses are paid through their purchase
+}
+export interface ExpensePayment {
+  id: string
+  no: string // PAY-0001
+  date: string
+  amount: number
+  method: string // '' for payments recorded before payment modes existed
+  createdAt?: string
+}
+/** Category fields of an expense (which ones depends on the category). */
+export interface ExpenseDetails {
+  employeeId?: string
+  employeeName?: string
+  designation?: string
+  salaryMonth?: string // YYYY-MM
+  totalItems?: number
+  foodCategory?: string
+  quantity?: number
+  unit?: string
+  utilityType?: string
+  billingPeriod?: string // YYYY-MM
+  billNumber?: string
+  maintenanceType?: string
+  transportType?: string
+  vehicleNumber?: string
+  expenseType?: string
+  marketingType?: string
+}
+export interface Vendor {
+  id: string // VEN-0001
+  name: string
+  contactPerson: string
+  phone: string
+  email: string
+  address: string
+  createdAt: string
 }
 
 export interface User {
@@ -145,6 +191,10 @@ export interface Agent {
   commissionValue: number
   phone?: string
   active: boolean
+  code?: string // AGT-001, given by the server
+  contactPerson?: string
+  email?: string
+  address?: string
 }
 export interface NamedOption {
   id: string
@@ -243,7 +293,7 @@ export interface StockPurchase {
   paymentStatus: 'Paid' | 'Unpaid' | 'Partially Paid'
   expenseId?: string
   /** Later payments to the supplier (the first payment is part of paidAmount at purchase time). */
-  payments: { date: string; amount: number; method: string; createdAt: string }[]
+  payments: { date: string; amount: number; method: string; createdAt: string; no?: string }[]
 }
 export interface InventoryData {
   items: InventoryItem[]
@@ -279,6 +329,7 @@ export interface Rating {
 export interface AppData {
   bookings: Booking[]
   expenses: Expense[]
+  vendors: Vendor[]
   users: User[]
   roles: Role[]
   invoice: InvoiceSettings

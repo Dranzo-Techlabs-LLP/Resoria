@@ -5,9 +5,38 @@
 //  VITE_API_BASE=https://resoriaevora.com/api in a .env.development.local file.
 // ------------------------------------------------------------------
 import type {
-  AppData, AppSettings, Booking, BookingStatus, ChargeCategory, Expense, InventoryData, InventoryItem, InvoiceSettings,
-  Payment, Rating, Role, RoomOverride, SettingsKey, User,
+  AppData, AppSettings, Booking, BookingStatus, ChargeCategory, Expense, ExpenseDetails, InventoryData, InventoryItem, InvoiceSettings,
+  Payment, Rating, Role, RoomOverride, SettingsKey, User, Vendor,
 } from '../types'
+
+/** An expense entered on the Expenses page. */
+export interface ExpenseWrite {
+  date: string
+  category: string
+  description: string
+  amount: number
+  vendorId?: string // every category except Emp Salary (paid to the employee)
+  details: ExpenseDetails
+  notes?: string
+  bill?: FileUpload // a new bill; leave out to keep the current one
+  removeBill?: boolean
+  /** New expenses only: what was paid so far. Later payments go through payExpense. */
+  payment?: { status: 'Paid' | 'Partially Paid' | 'Pending'; amount?: number; method?: string }
+}
+export interface CommissionPaymentWrite {
+  bookingRef: string
+  date: string
+  amount: number
+  method?: string // not needed when the agent collected it (external)
+  external?: boolean
+}
+export interface VendorWrite {
+  name: string
+  contactPerson?: string
+  phone: string
+  email?: string
+  address: string
+}
 
 const ENV = (import.meta as unknown as { env?: Record<string, string> }).env ?? {}
 const API_BASE = (ENV.VITE_API_BASE || '/api').replace(/\/$/, '')
@@ -211,12 +240,23 @@ export const api = {
   deletePayment: (id: string) =>
     req<{ booking: Booking }>(`/payments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  addExpense: (e: Omit<Expense, 'id'>) =>
+  addExpense: (e: ExpenseWrite) =>
     req<{ expense: Expense }>('/expenses', { method: 'POST', body: e }),
-  updateExpense: (id: string, e: Omit<Expense, 'id'>) =>
+  updateExpense: (id: string, e: Partial<ExpenseWrite>) =>
     req<{ expense: Expense }>(`/expenses/${encodeURIComponent(id)}`, { method: 'PUT', body: e }),
   deleteExpense: (id: string) =>
     req<{ ok: boolean }>(`/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  payExpense: (id: string, p: { date: string; amount: number; method: string }) =>
+    req<{ expense: Expense }>(`/expenses/${enc(id)}/payments`, { method: 'POST', body: p }),
+  /** A payment of a B2B booking's commission (paid to the agent, or collected by the agent from the guest). */
+  payCommission: (p: CommissionPaymentWrite) =>
+    req<{ expense: Expense }>('/expenses', { method: 'POST', body: { ...p, category: 'B2B Commission' } }),
+  /** Expense bill: '/expenses/{id}/bill' for openFile(). */
+  expenseBillPath: (id: string) => `/expenses/${enc(id)}/bill`,
+  addVendor: (v: VendorWrite) =>
+    req<{ vendor: Vendor }>('/vendors', { method: 'POST', body: v }),
+  updateVendor: (id: string, v: VendorWrite) =>
+    req<{ vendor: Vendor }>(`/vendors/${enc(id)}`, { method: 'PUT', body: v }),
 
   addUser: (u: UserWrite) =>
     req<{ user: User }>('/users', { method: 'POST', body: u }),

@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ROOMS } from '../lib/config'
 import {
-  api, ApiError, setToken, type AdjustmentWrite, type BookingWrite, type ChargeWrite, type ItemWrite, type PurchaseWrite,
-  type RatingWrite, type ReturnWrite, type UsageWrite, type UserWrite,
+  api, ApiError, setToken, type AdjustmentWrite, type BookingWrite, type ChargeWrite, type CommissionPaymentWrite, type ExpenseWrite,
+  type ItemWrite, type PurchaseWrite, type RatingWrite, type ReturnWrite, type UsageWrite, type UserWrite, type VendorWrite,
 } from '../lib/api'
 import { roomBalance, roomPaid } from '../lib/booking'
 import { useAuth } from '../auth/AuthContext'
-import type { AppData, AppSettings, Booking, BookingStatus, Expense, InventoryData, InvoiceSettings, Payment, RoomOverride, SettingsKey } from '../types'
+import type { AppData, AppSettings, Booking, BookingStatus, Expense, InventoryData, InvoiceSettings, Payment, RoomOverride, SettingsKey, Vendor } from '../types'
 
 /** Room money received (payments − refunds; additional-expense collections are kept apart). */
 export function paidOf(b: Booking): number {
@@ -33,6 +33,7 @@ function emptyData(): AppData {
   return {
     bookings: [],
     expenses: [],
+    vendors: [],
     users: [],
     roles: [],
     invoice: { prefix: 'RE-', next: 1, padding: 5, terms: '', cancellationPolicy: '' },
@@ -61,9 +62,16 @@ interface StoreValue {
   reload: () => void
   /** Re-fetch everything quietly (no spinner, errors ignored). */
   refresh: () => Promise<void>
-  addExpense: (e: Omit<Expense, 'id'>) => Promise<void>
-  updateExpense: (id: string, e: Omit<Expense, 'id'>) => Promise<void>
+  // ---- Expenses: these THROW on failure (the form / popup shows the message) ----
+  /** Returns the new expense's id. */
+  addExpense: (e: ExpenseWrite) => Promise<string>
+  updateExpense: (id: string, e: Partial<ExpenseWrite>) => Promise<void>
   deleteExpense: (id: string) => Promise<void>
+  payExpense: (id: string, p: { date: string; amount: number; method: string }) => Promise<void>
+  payCommission: (p: CommissionPaymentWrite) => Promise<void>
+  /** Returns the new vendor. */
+  addVendor: (v: VendorWrite) => Promise<Vendor>
+  updateVendor: (id: string, v: VendorWrite) => Promise<void>
   addUser: (u: UserWrite) => Promise<void>
   updateUser: (id: string, u: UserWrite) => Promise<void>
   setUserActive: (id: string, active: boolean) => Promise<void>
@@ -129,6 +137,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...emptyData(), ...d,
         settings: { ...emptySettings(), ...(d.settings ?? {}) },
         ratings: d.ratings ?? [],
+        vendors: d.vendors ?? [],
         bookings: (d.bookings ?? []).map(normalizeBooking),
       }))
       .catch((e: unknown) => {
@@ -149,6 +158,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...emptyData(), ...d,
         settings: { ...emptySettings(), ...(d.settings ?? {}) },
         ratings: d.ratings ?? [],
+        vendors: d.vendors ?? [],
         bookings: (d.bookings ?? []).map(normalizeBooking),
       })
     } catch { /* keep what's on screen; the next refresh or action will retry */ }
@@ -190,25 +200,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // An older server saves the expense but doesn't know "collected externally"
-  const OLD_SERVER_EXTERNAL = "The B2B commission was saved, but not the 'collected externally' option. The server needs the latest update (api/index.php and api/lib.php)."
-
-  const addExpense = useCallback((e: Omit<Expense, 'id'>) => guard(async () => {
+  const putExpense = (expense: Expense) =>
+    setData((d) => ({ ...d, expenses: d.expenses.some((x) => x.id === expense.id) ? d.expenses.map((x) => (x.id === expense.id ? expense : x)) : [expense, ...d.expenses] }))
+  const addExpense = useCallback(async (e: ExpenseWrite) => {
     const { expense } = await api.addExpense(e)
-    setData((d) => ({ ...d, expenses: [expense, ...d.expenses] }))
-    if (e.external && expense.external === undefined) throw new Error(OLD_SERVER_EXTERNAL)
-  }), [guard])
-
-  const updateExpense = useCallback((id: string, e: Omit<Expense, 'id'>) => guard(async () => {
-    const { expense } = await api.updateExpense(id, e)
-    setData((d) => ({ ...d, expenses: d.expenses.map((x) => (x.id === id ? expense : x)) }))
-    if (e.external !== undefined && expense.external === undefined) throw new Error(OLD_SERVER_EXTERNAL)
-  }), [guard])
-
-  const deleteExpense = useCallback((id: string) => guard(async () => {
+    putExpense(expense)
+    return expense.id
+  }, [])
+  const updateExpense = useCallback(async (id: string, e: Partial<ExpenseWrite>) => { putExpense((await api.updateExpense(id, e)).expense) }, [])
+  const deleteExpense = useCallback(async (id: string) => {
     await api.deleteExpense(id)
     setData((d) => ({ ...d, expenses: d.expenses.filter((x) => x.id !== id) }))
-  }), [guard])
+  }, [])
+  const payExpense = useCallback(async (id: string, p: { date: string; amount: number; method: string }) => {
+    putExpense((await api.payExpense(id, p)).expense)
+  }, [])
+  const addVendor = useCallback(async (v: VendorWrite) => {
+    const { vendor } = await api.addVendor(v)
+    setData((d) => ({ ...d, vendors: [...d.vendors, vendor].sort((a, b) => a.name.localeCompare(b.name)) }))
+    return vendor
+  }, [])
+  const updateVendor = useCallback(async (id: string, v: VendorWrite) => {
+    const { vendor } = await api.updateVendor(id, v)
+    setData((d) => ({
+      ...d,
+      vendors: d.vendors.map((x) => (x.id === id ? vendor : x)).sort((a, b) => a.name.localeCompare(b.name)),
+      expenses: d.expenses.map((e) => (e.vendorId === id ? { ...e, payee: vendor.name } : e)),
+    }))
+  }, [])
+  const payCommission = useCallback(async (p: CommissionPaymentWrite) => {
+    putExpense((await api.payCommission(p)).expense)
+    await refresh() // the booking's balance and stay history change too
+  }, [refresh])
 
   // Users: failures are thrown, not bannered, so the form can show them.
   const addUser = useCallback(async (u: UserWrite) => {
@@ -402,12 +425,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<StoreValue>(() => ({
     data: view, loading, error, clearError, reload: load, refresh,
-    addExpense, updateExpense, deleteExpense, addUser, updateUser, setUserActive, saveRoleRights, addRole,
+    addExpense, updateExpense, deleteExpense, payExpense, payCommission, addVendor, updateVendor, addUser, updateUser, setUserActive, saveRoleRights, addRole,
     saveInvoice, createBooking, updateBooking, deleteBooking, addPayment, updatePayment, deletePayment, setBookingStatus, saveVillaOverride,
     recordPayment, checkIn, checkOut, cancelBooking, addCharge, addCharges, updateCharge, deleteCharge, collectCharges, saveSettings,
     addItem, updateItem, addPurchase, addUsage, addAdjustment, addReturn, payPurchase,
     addRating, updateRating, deleteRating, feedbackLink, renameRoom,
-  }), [view, loading, error, clearError, load, refresh, addExpense, updateExpense, deleteExpense, addUser, updateUser, setUserActive, saveRoleRights, addRole, saveInvoice, createBooking, updateBooking, deleteBooking, addPayment, updatePayment, deletePayment, setBookingStatus, saveVillaOverride,
+  }), [view, loading, error, clearError, load, refresh, addExpense, updateExpense, deleteExpense, payExpense, payCommission, addVendor, updateVendor, addUser, updateUser, setUserActive, saveRoleRights, addRole, saveInvoice, createBooking, updateBooking, deleteBooking, addPayment, updatePayment, deletePayment, setBookingStatus, saveVillaOverride,
     recordPayment, checkIn, checkOut, cancelBooking, addCharge, addCharges, updateCharge, deleteCharge, collectCharges, saveSettings,
     addItem, updateItem, addPurchase, addUsage, addAdjustment, addReturn, payPurchase,
     addRating, updateRating, deleteRating, feedbackLink, renameRoom])

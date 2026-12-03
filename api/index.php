@@ -660,8 +660,8 @@ try {
     if ($status === 'Partially Paid' && ($paid <= 0 || $paid >= $total)) fail('“Partially paid” needs a paid amount between ₹0 and ' . inr($total) . '.');
     $expId = gen_id('e');
     $desc = mb_substr("Stock purchase · $ref" . ($supplier ? " · $supplier" : '') . ' · ' . implode(', ', $names) . ($status !== 'Paid' ? " ($status)" : ''), 0, 255);
-    $pdo->prepare("INSERT INTO expenses (id, date, category, villa, booking_ref, description, amount, source_ref) VALUES (?, ?, 'Inventory Purchase', '', NULL, ?, ?, ?)")
-        ->execute([$expId, $date, $desc, $total, $ref]);
+    $pdo->prepare("INSERT INTO expenses (id, expense_no, date, category, villa, booking_ref, description, amount, source_ref, payee, created_at) VALUES (?, ?, ?, 'Inventory Purchase', '', NULL, ?, ?, ?, ?, ?)")
+        ->execute([$expId, expense_no(), $date, $desc, $total, $ref, $supplier !== '' ? $supplier : null, now_dt()]);
     $pdo->prepare('INSERT INTO stock_purchases (ref, date, supplier, bill_name, bill_path, total, paid_amount, payment_status, expense_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
         ->execute([$ref, $date, $supplier, $bill[0], $bill[1], $total, $paid, $status, $expId, now_dt()]);
     $pdo->commit();
@@ -721,91 +721,244 @@ try {
   }
 
   // ---------- Expenses ----------
-  // Date, category and amount are checked here so a bad entry is a clear message, not a database error
-  $expenseCheck = function (array $row): array {
-    $row['date'] = valid_date($row['date']);
-    $row['category'] = mb_substr(trim((string)$row['category']), 0, 60);
-    if ($row['category'] === '') fail('Choose a category.');
-    $row['villa'] = mb_substr(trim((string)$row['villa']), 0, 255);
-    $row['description'] = mb_substr(trim((string)$row['description']), 0, 255);
-    if ($row['amount'] <= 0 || $row['amount'] > 100000000) fail('Enter an amount greater than ₹0.');
-    return $row;
-  };
-  // Expenses booked by a stock purchase follow that purchase (its payments update them)
+  // Expenses entered on the Expenses page carry a vendor (or an employee for salaries), category fields, an
+  // optional bill and their payments. Inventory purchases create their own expense (paid through the
+  // purchase), and B2B commission rows are payments of a booking's commission.
   $expenseRow = function (string $id): array {
     $st = db()->prepare('SELECT * FROM expenses WHERE id = ?');
     $st->execute([$id]);
-    $cur = $st->fetch() ?: fail('Expense not found.', 404);
-    if (!empty($cur['source_ref'])) fail("This expense was created by inventory purchase {$cur['source_ref']}, so it can't be changed or removed here.");
+    return $st->fetch() ?: fail('Expense not found.', 404);
+  };
+  /** An expense entered on the Expenses page (not an inventory purchase or a B2B commission payment). */
+  $manualRow = function (string $id) use ($expenseRow): array {
+    $cur = $expenseRow($id);
+    if (!empty($cur['source_ref'])) fail("This expense comes from inventory purchase {$cur['source_ref']}, so it is changed in Inventory.");
+    if ($cur['category'] === 'B2B Commission') fail('B2B commission is managed from its booking.');
     return $cur;
+  };
+  $paidOn = function (string $id): int {
+    $st = db()->prepare('SELECT COALESCE(SUM(amount), 0) FROM expense_payments WHERE expense_id = ?');
+    $st->execute([$id]);
+    return (int)$st->fetchColumn();
+  };
+  $payMethod = function ($m): string {
+    foreach (['Cash', 'UPI', 'Card', 'Bank Transfer'] as $x) if (strcasecmp(trim((string)$m), $x) === 0) return $x;
+    fail('Choose the payment mode.');
+  };
+  $wholeAmount = function ($v, string $msg): int {
+    if (!is_numeric($v) || (float)$v <= 0 || (float)$v > 100000000 || floor((float)$v) != (float)$v) fail($msg);
+    return (int)$v;
+  };
+  $oneExpense = function (string $id): array {
+    $st = db()->prepare('SELECT * FROM expenses WHERE id = ?');
+    $st->execute([$id]);
+    return expense_shape($st->fetch());
+  };
+
+  /** The fields of an Expenses-page expense from the request, on top of $cur when editing. */
+  $manualInput = function (array $b, ?array $cur) use ($wholeAmount): array {
+    $pick = fn(string $k, string $col) => array_key_exists($k, $b) ? $b[$k] : ($cur[$col] ?? null);
+    $date = valid_date($pick('date', 'date') ?? '');
+    $cat = trim((string)$pick('category', 'category'));
+    if (!in_array($cat, MANUAL_EXPENSE_CATEGORIES, true)) fail('Select a category.');
+    $desc = trim((string)$pick('description', 'description'));
+    if ($desc === '') fail('Enter the description.');
+    $amount = $wholeAmount($pick('amount', 'amount'), 'Enter a total amount greater than ₹0, in whole rupees.');
+    $details = clean_expense_details($cat, array_key_exists('details', $b) ? $b['details'] : json_decode((string)($cur['details'] ?? ''), true));
+    if ($cat === 'Emp Salary') {
+      $vendorId = null;
+      $payee = $details['employeeName'];
+    } else {
+      $st = db()->prepare('SELECT * FROM vendors WHERE id = ?');
+      $st->execute([(string)$pick('vendorId', 'vendor_id')]);
+      $v = $st->fetch() ?: fail('Select a vendor / supplier.');
+      $vendorId = $v['id'];
+      $payee = $v['name'];
+    }
+    $notes = mb_substr(trim((string)$pick('notes', 'notes')), 0, 2000);
+    return [
+      'date' => $date, 'category' => $cat, 'description' => mb_substr($desc, 0, 255), 'amount' => $amount,
+      'details' => json_encode($details, JSON_UNESCAPED_UNICODE), 'vendor_id' => $vendorId, 'payee' => $payee,
+      'notes' => $notes !== '' ? $notes : null,
+    ];
   };
 
   if ($method === 'POST' && $path === 'expenses') {
     require_right($me, 'edit_expenses');
     $b = body();
+
+    // B2B commission paid to the agent (or collected by the agent from the guest): a payment of the booking's commission
+    if (strcasecmp(trim((string)($b['category'] ?? '')), 'B2B Commission') === 0) {
+      $st = db()->prepare('SELECT * FROM bookings WHERE ref = ?');
+      $st->execute([trim((string)($b['bookingRef'] ?? ''))]);
+      $bk = $st->fetch() ?: fail('Choose the B2B booking this commission belongs to.');
+      $date = valid_date($b['date'] ?? '');
+      if (array_key_exists('external', $b) && !is_bool($b['external'])) fail('Invalid option.');
+      $external = !empty($b['external']);
+      $pdo = db();
+      $pdo->beginTransaction();
+      $pdo->prepare('SELECT ref FROM bookings WHERE ref = ? FOR UPDATE')->execute([$bk['ref']]);
+      $sum = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE category = 'B2B Commission' AND booking_ref = ?");
+      $sum->execute([$bk['ref']]);
+      $due = (int)($bk['commission'] ?? 0) - (int)$sum->fetchColumn();
+      if ($due <= 0) fail("The commission of {$bk['ref']} is already settled.");
+      $amount = $wholeAmount($b['amount'] ?? null, 'Enter the amount in whole rupees.');
+      if ($amount > $due) fail('Enter an amount between ₹1 and the ' . inr($due) . ' pending.');
+      $mode = $external ? '' : $payMethod($b['method'] ?? '');
+      $agent = trim((string)($bk['source_detail'] ?? ''));
+      $desc = mb_substr(trim((string)($b['description'] ?? '')) ?: 'B2B commission · ' . ($agent ?: 'agent') . " · {$bk['ref']}", 0, 255);
+      $id = gen_id('e');
+      $pdo->prepare('INSERT INTO expenses (id, date, category, villa, booking_ref, description, amount, `external`, payee, pay_method, pay_no, created_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          ->execute([$id, $date, 'B2B Commission', primary_room((string)$bk['villa']), $bk['ref'], $desc, $amount, (int)$external,
+                     $agent !== '' ? $agent : null, $mode !== '' ? $mode : null, pay_no(), now_dt()]);
+      add_event($bk['ref'], 'B2B commission ' . inr($amount) . ($external ? ' collected externally by the agent' : " paid to the agent ($mode)"));
+      $pdo->commit();
+      json_out(['expense' => $oneExpense($id)], 201);
+    }
+
+    $f = $manualInput($b, null);
+    $pay = is_array($b['payment'] ?? null) ? $b['payment'] : [];
+    $status = $pay['status'] ?? '';
+    if (!in_array($status, ['Paid', 'Partially Paid', 'Pending'], true)) fail('Select a payment status.');
+    $paid = 0;
+    if ($status === 'Paid') $paid = $f['amount'];
+    if ($status === 'Partially Paid') {
+      $paid = $wholeAmount($pay['amount'] ?? null, 'Enter the amount paid in whole rupees.');
+      if ($paid >= $f['amount']) fail('For a partial payment, the amount paid must be less than the ' . inr($f['amount']) . ' total. Choose Paid if it is paid in full.');
+    }
+    $mode = $paid > 0 ? $payMethod($pay['method'] ?? '') : '';
+    $bill = !empty($b['bill']) ? store_upload($b['bill'], 'exp') : [null, null];
+    $pdo = db();
+    $pdo->beginTransaction();
     $id = gen_id('e');
-    $row = [
-      'id' => $id, 'date' => $b['date'] ?? date('Y-m-d'), 'category' => $b['category'] ?? 'Misc',
-      'villa' => $b['villa'] ?? '', 'bookingRef' => ($b['bookingRef'] ?? '') ?: null,
-      'description' => $b['description'] ?? '', 'amount' => (int)round((float)($b['amount'] ?? 0)),
-    ];
-    $row = normalize_expense_link($expenseCheck($row));
-    // "Collected externally" only applies to a B2B commission; the column is only touched when it is sent,
-    // so ordinary expenses keep saving before the migration has been run.
-    if (array_key_exists('external', $b) && !is_bool($b['external'])) fail('Invalid option.');
-    $row['external'] = $row['category'] === 'B2B Commission' && !empty($b['external']);
-    if (array_key_exists('external', $b)) {
-      db()->prepare('INSERT INTO expenses (id, date, category, villa, booking_ref, description, amount, `external`) VALUES (?,?,?,?,?,?,?,?)')
-          ->execute([$row['id'], $row['date'], $row['category'], $row['villa'], $row['bookingRef'], $row['description'], $row['amount'], (int)$row['external']]);
-    } else {
-      db()->prepare('INSERT INTO expenses (id, date, category, villa, booking_ref, description, amount) VALUES (?,?,?,?,?,?,?)')
-          ->execute([$row['id'], $row['date'], $row['category'], $row['villa'], $row['bookingRef'], $row['description'], $row['amount']]);
+    $pdo->prepare('INSERT INTO expenses (id, expense_no, date, category, villa, booking_ref, description, amount, vendor_id, payee, details, bill_name, bill_path, notes, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$id, expense_no(), $f['date'], $f['category'], '', null, $f['description'], $f['amount'], $f['vendor_id'], $f['payee'],
+                   $f['details'], $bill[0], $bill[1], $f['notes'], now_dt()]);
+    if ($paid > 0) {
+      $pdo->prepare('INSERT INTO expense_payments (id, no, expense_id, date, amount, method, created_at) VALUES (?,?,?,?,?,?,?)')
+          ->execute([gen_id('xp'), pay_no(), $id, $f['date'], $paid, $mode, now_dt()]);
     }
-    // A B2B commission paid out against a booking shows in its stay history
-    if ($row['category'] === 'B2B Commission' && $row['bookingRef'] !== null) {
-      $chk = db()->prepare('SELECT ref FROM bookings WHERE ref = ?');
-      $chk->execute([$row['bookingRef']]);
-      if ($chk->fetch()) add_event($row['bookingRef'], 'B2B commission ' . inr($row['amount']) . ($row['external'] ? ' collected externally by the agent' : ' paid to the agent'));
-    }
-    $row['sourceRef'] = null;
-    json_out(['expense' => $row], 201);
+    $pdo->commit();
+    json_out(['expense' => $oneExpense($id)], 201);
   }
 
-  // Edit an expense in place (fields left out keep their current value)
+  // Edit an Expenses-page expense (its payments stay; record more with POST /expenses/{id}/payments)
   if ($method === 'PUT' && count($seg) === 2 && $seg[0] === 'expenses') {
     require_right($me, 'edit_expenses');
-    $cur = $expenseRow($seg[1]);
+    $cur = $manualRow($seg[1]);
     $b = body();
-    $row = [
-      'id'          => $cur['id'],
-      'date'        => $b['date'] ?? $cur['date'],
-      'category'    => $b['category'] ?? $cur['category'],
-      'villa'       => $b['villa'] ?? $cur['villa'],
-      'bookingRef'  => array_key_exists('bookingRef', $b) ? (($b['bookingRef'] ?? '') ?: null) : $cur['booking_ref'],
-      'description' => $b['description'] ?? $cur['description'],
-      'amount'      => array_key_exists('amount', $b) ? (int)round((float)$b['amount']) : (int)$cur['amount'],
-    ];
-    $row = normalize_expense_link($expenseCheck($row));
-    if (array_key_exists('external', $b) && !is_bool($b['external'])) fail('Invalid option.');
-    $wasExternal = (int)($cur['external'] ?? 0) === 1;
-    $row['external'] = $row['category'] === 'B2B Commission'
-      && (array_key_exists('external', $b) ? (bool)$b['external'] : $wasExternal);
-    // touch the column only when it is sent, or when it has to be cleared (the entry stops being a B2B commission)
-    if (array_key_exists('external', $b) || ($wasExternal && !$row['external'])) {
-      db()->prepare('UPDATE expenses SET date = ?, category = ?, villa = ?, booking_ref = ?, description = ?, amount = ?, `external` = ? WHERE id = ?')
-          ->execute([$row['date'], $row['category'], $row['villa'], $row['bookingRef'], $row['description'], $row['amount'], (int)$row['external'], $row['id']]);
-    } else {
-      db()->prepare('UPDATE expenses SET date = ?, category = ?, villa = ?, booking_ref = ?, description = ?, amount = ? WHERE id = ?')
-          ->execute([$row['date'], $row['category'], $row['villa'], $row['bookingRef'], $row['description'], $row['amount'], $row['id']]);
+    $f = $manualInput($b, $cur);
+    $paid = $paidOn($cur['id']);
+    if ($f['amount'] < $paid) fail('The total can’t be less than the ' . inr($paid) . ' already paid.');
+    $first = db()->prepare('SELECT MIN(date) FROM expense_payments WHERE expense_id = ?');
+    $first->execute([$cur['id']]);
+    $firstPay = $first->fetchColumn();
+    if ($firstPay && $f['date'] > $firstPay) fail('The expense date can’t be after its first payment (' . date('j M Y', strtotime($firstPay)) . ').');
+    $billName = $cur['bill_name'] ?? null;
+    $billPath = $cur['bill_path'] ?? null;
+    $old = null;
+    if (!empty($b['bill'])) {
+      [$billName, $billPath] = store_upload($b['bill'], 'exp');
+      $old = $cur['bill_path'] ?? null;
+    } elseif (!empty($b['removeBill'])) {
+      $old = $cur['bill_path'] ?? null;
+      $billName = $billPath = null;
     }
-    json_out(['expense' => $row]);
+    db()->prepare('UPDATE expenses SET date = ?, category = ?, description = ?, amount = ?, vendor_id = ?, payee = ?, details = ?, notes = ?, bill_name = ?, bill_path = ? WHERE id = ?')
+        ->execute([$f['date'], $f['category'], $f['description'], $f['amount'], $f['vendor_id'], $f['payee'], $f['details'], $f['notes'], $billName, $billPath, $cur['id']]);
+    if ($old) delete_upload($old);
+    json_out(['expense' => $oneExpense($cur['id'])]);
   }
 
   if ($method === 'DELETE' && count($seg) === 2 && $seg[0] === 'expenses') {
     require_right($me, 'edit_expenses');
-    $cur = $expenseRow($seg[1]);
-    db()->prepare('DELETE FROM expenses WHERE id = ?')->execute([$cur['id']]);
+    $cur = $manualRow($seg[1]);
+    $pdo = db();
+    $pdo->beginTransaction();
+    $pdo->prepare('DELETE FROM expense_payments WHERE expense_id = ?')->execute([$cur['id']]);
+    $pdo->prepare('DELETE FROM expenses WHERE id = ?')->execute([$cur['id']]);
+    $pdo->commit();
+    delete_upload($cur['bill_path'] ?? null);
     json_out(['ok' => true]);
+  }
+
+  // Record a later payment of an Expenses-page expense
+  if ($method === 'POST' && count($seg) === 3 && $seg[0] === 'expenses' && $seg[2] === 'payments') {
+    require_right($me, 'edit_expenses');
+    $b = body();
+    $pdo = db();
+    $pdo->beginTransaction();
+    $cur = $manualRow($seg[1]);
+    $pdo->prepare('SELECT id FROM expenses WHERE id = ? FOR UPDATE')->execute([$cur['id']]);
+    $due = (int)$cur['amount'] - $paidOn($cur['id']);
+    if ($due <= 0) fail('This expense is already fully paid.');
+    $amount = $wholeAmount($b['amount'] ?? null, 'Enter the payment amount in whole rupees.');
+    if ($amount > $due) fail('Enter an amount between ₹1 and the ' . inr($due) . ' pending.');
+    $date = valid_date($b['date'] ?? '');
+    if ($date < $cur['date']) fail('The payment date can’t be before the expense date.');
+    $mode = $payMethod($b['method'] ?? '');
+    $pdo->prepare('INSERT INTO expense_payments (id, no, expense_id, date, amount, method, created_at) VALUES (?,?,?,?,?,?,?)')
+        ->execute([gen_id('xp'), pay_no(), $cur['id'], $date, $amount, $mode, now_dt()]);
+    $pdo->commit();
+    json_out(['expense' => $oneExpense($cur['id'])], 201);
+  }
+
+  if ($method === 'GET' && count($seg) === 3 && $seg[0] === 'expenses' && $seg[2] === 'bill') {
+    require_right($me, 'view_expenses');
+    $cur = $expenseRow($seg[1]);
+    send_upload($cur['bill_path'] ?? null, $cur['bill_name'] ?? null);
+  }
+
+  // ---------- Vendors / suppliers ----------
+  $vendorInput = function (array $b, string $exceptId): array {
+    $name = trim((string)preg_replace('/\s+/u', ' ', (string)($b['name'] ?? '')));
+    if ($name === '') fail('Enter the vendor / supplier name.');
+    if (mb_strlen($name) > 120) fail('Keep the name under 120 characters.');
+    $dup = db()->prepare('SELECT id FROM vendors WHERE LOWER(name) = LOWER(?) AND id <> ?');
+    $dup->execute([$name, $exceptId]);
+    if ($dup->fetch()) fail("A vendor called “{$name}” already exists.");
+    $phone = trim((string)($b['phone'] ?? ''));
+    if (!preg_match('/^\+?[\d\s-]{6,20}$/', $phone)) fail('Enter a valid phone number.');
+    $email = trim((string)($b['email'] ?? ''));
+    if ($email !== '' && (mb_strlen($email) > 160 || !filter_var($email, FILTER_VALIDATE_EMAIL))) fail('Enter a valid email, or leave it blank.');
+    $address = trim((string)($b['address'] ?? ''));
+    if ($address === '') fail('Enter the address.');
+    $contact = mb_substr(trim((string)($b['contactPerson'] ?? '')), 0, 120);
+    return ['name' => $name, 'contact_person' => $contact !== '' ? $contact : null, 'phone' => $phone, 'email' => $email !== '' ? $email : null,
+            'address' => mb_substr($address, 0, 500)];
+  };
+
+  if ($method === 'POST' && $path === 'vendors') {
+    require_right($me, 'edit_expenses');
+    $f = $vendorInput(body(), '');
+    $pdo = db();
+    $pdo->beginTransaction();
+    $id = 'VEN-' . str_pad((string)next_number('VEN'), 4, '0', STR_PAD_LEFT);
+    $pdo->prepare('INSERT INTO vendors (id, name, contact_person, phone, email, address, created_at) VALUES (?,?,?,?,?,?,?)')
+        ->execute([$id, $f['name'], $f['contact_person'], $f['phone'], $f['email'], $f['address'], now_dt()]);
+    $pdo->commit();
+    $st = db()->prepare('SELECT * FROM vendors WHERE id = ?');
+    $st->execute([$id]);
+    json_out(['vendor' => vendor_shape($st->fetch())], 201);
+  }
+
+  if ($method === 'PUT' && count($seg) === 2 && $seg[0] === 'vendors') {
+    require_right($me, 'edit_expenses');
+    $st = db()->prepare('SELECT * FROM vendors WHERE id = ?');
+    $st->execute([$seg[1]]);
+    $cur = $st->fetch() ?: fail('Vendor not found.', 404);
+    $f = $vendorInput(body(), $cur['id']);
+    $pdo = db();
+    $pdo->beginTransaction();
+    $pdo->prepare('UPDATE vendors SET name = ?, contact_person = ?, phone = ?, email = ?, address = ? WHERE id = ?')
+        ->execute([$f['name'], $f['contact_person'], $f['phone'], $f['email'], $f['address'], $cur['id']]);
+    // Its expenses show the new name
+    $pdo->prepare('UPDATE expenses SET payee = ? WHERE vendor_id = ?')->execute([$f['name'], $cur['id']]);
+    $pdo->commit();
+    $st->execute([$cur['id']]);
+    json_out(['vendor' => vendor_shape($st->fetch())]);
   }
 
   // ---------- Users ----------
@@ -986,7 +1139,9 @@ try {
 
   // Pay a supplier later for an unpaid / partially paid purchase
   if ($method === 'POST' && count($seg) === 4 && $seg[0] === 'inventory' && $seg[1] === 'purchases' && $seg[3] === 'payments') {
-    require_right($me, 'edit_inventory');
+    // From Inventory (supplier dues) or from the purchase's expense on the Expenses page
+    $rights = role_rights($me['role']);
+    if (!in_array('edit_inventory', $rights, true) && !in_array('edit_expenses', $rights, true)) fail('You do not have permission for this action.', 403);
     $b = body();
     $amount = (int)round((float)($b['amount'] ?? 0));
     $date = valid_date($b['date'] ?? date('Y-m-d'));
@@ -1004,8 +1159,8 @@ try {
     $paid = (int)$p['paid_amount'] + $amount;
     $status = $paid >= (int)$p['total'] ? 'Paid' : 'Partially Paid';
     $pdo->prepare('UPDATE stock_purchases SET paid_amount = ?, payment_status = ? WHERE ref = ?')->execute([$paid, $status, $p['ref']]);
-    $pdo->prepare('INSERT INTO purchase_payments (id, ref, date, amount, method, created_at) VALUES (?,?,?,?,?,?)')
-        ->execute([gen_id('q'), $p['ref'], $date, $amount, $m, now_dt()]);
+    $pdo->prepare('INSERT INTO purchase_payments (id, no, ref, date, amount, method, created_at) VALUES (?,?,?,?,?,?,?)')
+        ->execute([gen_id('q'), pay_no(), $p['ref'], $date, $amount, $m, now_dt()]);
     if ($p['expense_id']) {
       // keep the linked expense's note in step with the payment status
       $pdo->prepare("UPDATE expenses SET description = REPLACE(REPLACE(description, ' (Unpaid)', ?), ' (Partially Paid)', ?) WHERE id = ?")

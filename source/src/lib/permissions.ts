@@ -43,21 +43,19 @@ export const ROLE_DEFAULTS: Record<string, string[]> = {
   ],
 }
 
+/** Stored expense categories (Expenses page tabs: Inventory = "Inventory Purchase", B2B = "B2B Commission"). */
 export const EXPENSE_CATEGORIES = [
-  'B2B Commission', 'Inventory Purchase', 'Food', 'Staff', 'Maintenance', 'Cleaning', 'Utilities', 'Supplies', 'Misc',
+  'Inventory Purchase', 'B2B Commission', 'Emp Salary', 'Laundry', 'Kitchen', 'Utilities', 'Maintenance', 'Transportation',
+  'Administrative', 'Marketing', 'Other',
 ]
 
 // Soft-tinted pill classes per expense category.
 export const CATEGORY_PILL: Record<string, string> = {
   'B2B Commission': 'bg-violet-100 text-violet-700',
   'Inventory Purchase': 'bg-emerald-100 text-emerald-800',
-  Food: 'bg-slate-100 text-slate-600',
-  Staff: 'bg-sky-100 text-sky-700',
+  'Emp Salary': 'bg-sky-100 text-sky-700',
   Maintenance: 'bg-amber-100 text-amber-800',
-  Cleaning: 'bg-teal-100 text-teal-700',
-  Utilities: 'bg-slate-100 text-slate-600',
-  Supplies: 'bg-slate-100 text-slate-600',
-  Misc: 'bg-slate-100 text-slate-600',
+  Laundry: 'bg-teal-100 text-teal-700',
 }
 
 export const PAYMENT_METHODS = ['Cash', 'UPI', 'Card', 'Bank Transfer']

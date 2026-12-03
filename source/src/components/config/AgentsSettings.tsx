@@ -17,7 +17,7 @@ const TYPE_LABELS = { percent: 'Percent of booking', flat: 'Flat per booking' } 
 const TYPE_OPTIONS = [TYPE_LABELS.percent, TYPE_LABELS.flat] as const
 type TypeLabel = (typeof TYPE_OPTIONS)[number]
 
-const BLANK = { name: '', phone: '', commissionType: 'percent' as Agent['commissionType'], commissionValue: '', active: true }
+const BLANK = { name: '', phone: '', contactPerson: '', email: '', address: '', commissionType: 'percent' as Agent['commissionType'], commissionValue: '', active: true }
 
 export function commissionText(a: Pick<Agent, 'commissionType' | 'commissionValue'>): string {
   return a.commissionType === 'percent' ? `${a.commissionValue}% of booking` : `${formatINR(a.commissionValue)} per booking`
@@ -45,18 +45,22 @@ export function AgentsSettings({ canEdit }: { canEdit: boolean }) {
   }
   function openEdit(a: Agent) {
     setError('')
-    setForm({ name: a.name, phone: a.phone ?? '', commissionType: a.commissionType, commissionValue: String(a.commissionValue), active: a.active })
+    setForm({ name: a.name, phone: a.phone ?? '', contactPerson: a.contactPerson ?? '', email: a.email ?? '', address: a.address ?? '', commissionType: a.commissionType, commissionValue: String(a.commissionValue), active: a.active })
     setEditId(a.id)
   }
   async function submit() {
     if (editId === null) return
     const name = form.name.trim().replace(/\s+/g, ' ')
     const phone = form.phone.trim()
+    const email = form.email.trim()
+    const contactPerson = form.contactPerson.trim()
+    const address = form.address.trim()
     const value = Number(form.commissionValue)
     if (!name) { setError('Enter the agent name.'); return }
     if (name.length > 80) { setError('Keep the agent name under 80 characters.'); return }
     if (agents.some((a) => a.id !== editId && sameName(a.name, name))) { setError(`An agent called “${name}” already exists.`); return }
     if (phone && !/^\+?[\d\s-]{6,20}$/.test(phone)) { setError('Enter a valid phone number, or leave it blank.'); return }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setError('Enter a valid email, or leave it blank.'); return }
     if (form.commissionValue.trim() === '' || !Number.isFinite(value) || value < 0) { setError('Enter a commission of 0 or more.'); return }
     if (form.commissionType === 'percent' && value > 100) { setError("A percent commission can't be more than 100%."); return }
     if (form.commissionType === 'flat' && !Number.isInteger(value)) { setError('Enter the flat commission in whole rupees.'); return }
@@ -67,6 +71,10 @@ export function AgentsSettings({ canEdit }: { canEdit: boolean }) {
       commissionValue: Math.round(value * 100) / 100,
       active: form.active,
       ...(phone ? { phone } : {}),
+      ...(editing?.code ? { code: editing.code } : {}),
+      ...(contactPerson ? { contactPerson: contactPerson.slice(0, 120) } : {}),
+      ...(email ? { email: email.slice(0, 160) } : {}),
+      ...(address ? { address: address.slice(0, 300) } : {}),
     }
     const next = editId ? agents.map((a) => (a.id === editId ? row : a)) : [...agents, row]
     if (await persist(next)) setEditId(null)
@@ -80,7 +88,7 @@ export function AgentsSettings({ canEdit }: { canEdit: boolean }) {
   return (
     <SectionCard
       title="B2B agents"
-      description="Agents offered when a booking's source is B2B. A booking's commission is worked out from these settings when it is saved, and paid through Expenses → B2B Payment."
+      description="Agents offered when a booking's source is B2B. A booking's commission is worked out from these settings when it is saved, and paid from Expenses → B2B."
       saved={saved && !modalOpen}
       action={canEdit && <button type="button" onClick={openAdd} className={solidBtnCls}><Plus size={17} /> Add agent</button>}
     >
@@ -96,7 +104,7 @@ export function AgentsSettings({ canEdit }: { canEdit: boolean }) {
                 key={a.id}
                 title={a.name}
                 tag={a.active ? <Pill tone="green">Active</Pill> : <Pill tone="grey">Inactive</Pill>}
-                meta={[commissionText(a), a.phone, n ? plural(n, 'booking') : 'No bookings yet'].filter(Boolean).join(' · ')}
+                meta={[a.code, commissionText(a), a.phone, n ? plural(n, 'booking') : 'No bookings yet'].filter(Boolean).join(' · ')}
                 actions={canEdit && (
                   <>
                     <button type="button" onClick={() => openEdit(a)} disabled={saving} className={rowBtnCls()} aria-label={`Edit ${a.name}`}>Edit</button>
@@ -127,6 +135,18 @@ export function AgentsSettings({ canEdit }: { canEdit: boolean }) {
             <label className="block">
               <span className={labelCls}>Phone <span className="font-normal text-slate-400">(optional)</span></span>
               <input type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="98765 43210" maxLength={20} className={fieldCls} />
+            </label>
+            <label className="block">
+              <span className={labelCls}>Contact person <span className="font-normal text-slate-400">(optional)</span></span>
+              <input value={form.contactPerson} onChange={(e) => setForm({ ...form, contactPerson: e.target.value })} placeholder="e.g. Ravi Menon" maxLength={120} className={fieldCls} />
+            </label>
+            <label className="block">
+              <span className={labelCls}>Email <span className="font-normal text-slate-400">(optional)</span></span>
+              <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="bookings@agent.com" maxLength={160} className={fieldCls} />
+            </label>
+            <label className="block">
+              <span className={labelCls}>Address <span className="font-normal text-slate-400">(optional)</span></span>
+              <input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="e.g. MG Road, Kozhikode" maxLength={300} className={fieldCls} />
             </label>
             <div>
               <span className={labelCls}>Commission type</span>

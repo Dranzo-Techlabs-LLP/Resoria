@@ -1,409 +1,341 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
-import { Lock, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Plus, Search } from 'lucide-react'
 import { can, useAuth } from '../auth/AuthContext'
-import { B2B_CATEGORY, useStore } from '../data/store'
-import { commissionPaid, sourceType } from '../lib/booking'
-import { ALL_ROOMS, bookingHasRoom, bookingRooms, FULL_PROPERTY, isFullProperty, ROOM_OPTIONS } from '../lib/config'
-import { CATEGORY_PILL, EXPENSE_CATEGORIES } from '../lib/permissions'
+import { useStore } from '../data/store'
 import { fmtDate, formatINR, TODAY_ISO } from '../lib/format'
-import { fieldAreaCls, fieldCls, labelCls, outlineBtnCls, refCardCls, solidBtnCls } from '../components/styles'
-import { Modal } from '../components/ui/Modal'
+import {
+  commissionRate, EXPENSE_TABS, expenseLines, inRange, monthText, PAY_STATUSES, RANGE_LABELS, rangeDates,
+  type ExpenseLine, type PayStatus, type RangeKey,
+} from '../lib/expenses'
+import { fieldCls, solidBtnCls } from '../components/styles'
 import { PageTitle } from '../components/ui/PageTitle'
-import { RoomChips } from '../components/config/RoomChips'
-import { DeleteModal, ErrorNote, ModalActions, plural, sameName } from '../components/config/kit'
-import type { AppData, Booking } from '../types'
+import { KpiCard } from '../components/ui/KpiCard'
+import { pickTab, TabBar, type TabDef } from '../components/config/TabBar'
+import { DeleteModal } from '../components/config/kit'
+import { tableWrapCls, thCls as thBase, trCls, tdCls as tdBase, errMsg } from '../components/inventory/shared'
+import { InfoNote, Money, PayeeLink, PayStatusPill, RowMenu } from '../components/expenses/ExpenseUi'
+import { useToast } from '../components/ui/Toast'
 
-/** Labels shown in the category select (the stored category stays the same). */
-const CATEGORY_LABEL: Record<string, string> = { [B2B_CATEGORY]: 'B2B Payment (commission)' }
-const DEFAULT_CATEGORY = EXPENSE_CATEGORIES.find((c) => c !== B2B_CATEGORY && c !== 'Inventory Purchase') ?? EXPENSE_CATEGORIES[0]
-const BLANK = { date: TODAY_ISO, category: DEFAULT_CATEGORY, rooms: [] as string[], fullProperty: false, bookingRef: '', description: '', amount: '', external: false }
-type ExpenseForm = typeof BLANK
+const PAGE_SIZE = 12
+// Two-line headers and tighter cells (as in the reference) so ten columns fit beside the sidebar
+const thCls = `${thBase} !whitespace-normal !px-3 leading-snug`
+const thNumCls = `${thCls} !text-right`
+const tdCls = `${tdBase} !px-3`
+const tdNumCls = `${tdCls} nums text-right`
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+const TABS: TabDef<string>[] = [{ key: 'all', label: 'All' }, ...EXPENSE_TABS.map((t) => ({ key: slug(t), label: t }))]
+const TAB_LABEL: Record<string, string> = Object.fromEntries(TABS.map((t) => [t.key, t.label]))
 
-const thCls = 'px-4 py-3 text-left text-xs font-semibold uppercase tracking-[0.12em] text-slate-500'
+// ---- Columns per tab ---------------------------------------------------------
 
-// ---- B2B commission still to pay ------------------------------------------
-
-interface PendingCommission { booking: Booking; agent: string; commission: number; paid: number; pending: number }
-
-/** B2B bookings (not cancelled) whose commission is more than what has been paid / collected externally so far. */
-function pendingCommissions(data: AppData): PendingCommission[] {
-  const out: PendingCommission[] = []
-  for (const b of data.bookings) {
-    if (sourceType(b) !== 'B2B' || b.status === 'cancelled') continue
-    const commission = b.commission ?? 0
-    const paid = commissionPaid(data, b.ref)
-    if (commission > paid) out.push({ booking: b, agent: b.sourceDetail?.trim() || 'Agent not set', commission, paid, pending: commission - paid })
-  }
-  return out.sort((a, b) => a.agent.localeCompare(b.agent) || a.booking.checkIn.localeCompare(b.booking.checkIn) || a.booking.ref.localeCompare(b.booking.ref))
+interface Col {
+  label: string
+  num?: boolean
+  cell: (l: ExpenseLine) => ReactNode
 }
-const pendingLabel = (p: PendingCommission) => `${p.booking.ref} · ${p.booking.guest} · ${p.agent} · pending ${formatINR(p.pending)}`
+const d = (l: ExpenseLine) => l.expense?.details ?? {}
+const dash = (v?: string | number) => (v === undefined || v === '' || v === null ? '—' : v)
+const dateCol: Col = { label: 'Expense date', cell: (l) => <span className="block min-w-[64px]">{fmtDate(l.date)}</span> }
+const idCol: Col = { label: 'Expense ID', cell: (l) => <span className="nums whitespace-nowrap">{l.no}</span> }
+const descCol = (label = 'Description'): Col => ({ label, cell: (l) => <span className="line-clamp-2 min-w-[140px]">{l.description || '—'}</span> })
+const payeeCol = (label = 'Paid to'): Col => ({ label, cell: (l) => <PayeeLink line={l} /> })
+const moneyCols = (totalLabel = 'Total amount'): Col[] => [
+  { label: totalLabel, num: true, cell: (l) => <Money n={l.total} tone="strong" /> },
+  { label: 'Paid amount', num: true, cell: (l) => <Money n={l.paid} /> },
+  { label: 'Pending amount', num: true, cell: (l) => <Money n={l.pending} tone="due" /> },
+  { label: 'Payment status', cell: (l) => <PayStatusPill status={l.status} /> },
+]
 
-/** Fill booking, room, amount and description from a pending commission. */
-function fillFromPending(form: ExpenseForm, p: PendingCommission): ExpenseForm {
-  const full = isFullProperty(p.booking.villa)
-  return {
-    ...form,
-    bookingRef: p.booking.ref,
-    rooms: full ? [] : bookingRooms(p.booking.villa),
-    fullProperty: full,
-    amount: String(p.pending),
-    description: `B2B commission · ${p.agent} · ${p.booking.ref}`,
-  }
+const COLUMNS: Record<string, Col[]> = {
+  all: [dateCol, idCol, { label: 'Category', cell: (l) => l.tab }, descCol(), payeeCol(), ...moneyCols()],
+  inventory: [
+    dateCol, idCol,
+    { label: 'Purchase ref ID', cell: (l) => <span className="nums whitespace-nowrap">{l.purchase?.ref ?? l.expense?.sourceRef ?? '—'}</span> },
+    payeeCol('Supplier name'),
+    { label: 'Purchased items', cell: (l) => <span className="line-clamp-2 min-w-[160px]">{purchasedItems(l)}</span> },
+    ...moneyCols(),
+  ],
+  b2b: [
+    { label: 'Booking date', cell: (l) => <span className="block min-w-[64px]">{fmtDate(l.date)}</span> },
+    { label: 'Booking ID', cell: (l) => l.booking ? <Link to={`/bookings/${encodeURIComponent(l.booking.ref)}`} onClick={(e) => e.stopPropagation()} className="nums whitespace-nowrap font-medium underline underline-offset-2">{l.booking.ref}</Link> : '—' },
+    { label: 'Commission ID', cell: (l) => <span className="nums whitespace-nowrap">{l.no}</span> },
+    payeeCol('Agent name'),
+    { label: 'Guest name', cell: (l) => l.booking?.guest ?? '—' },
+    { label: 'Booking amount', num: true, cell: (l) => <Money n={l.booking?.total ?? 0} /> },
+    { label: 'Commission rate', num: true, cell: (l) => (l.booking ? commissionRate(l.booking) : '—') },
+    ...moneyCols('Commission amount'),
+  ],
+  'emp-salary': [
+    dateCol, idCol,
+    { label: 'Employee ID', cell: (l) => <span className="nums">{dash(d(l).employeeId)}</span> },
+    { label: 'Employee name', cell: (l) => dash(d(l).employeeName ?? l.payee) },
+    { label: 'Designation', cell: (l) => dash(d(l).designation) },
+    { label: 'Salary month', cell: (l) => <span className="whitespace-nowrap">{monthText(d(l).salaryMonth)}</span> },
+    ...moneyCols('Total salary'),
+  ],
+  laundry: [
+    dateCol, idCol, payeeCol('Laundry vendor'),
+    { label: 'Total items', num: true, cell: (l) => (d(l).totalItems ? `${d(l).totalItems} items` : '—') },
+    ...moneyCols(),
+  ],
+  kitchen: [
+    dateCol, idCol, descCol('Item / description'),
+    { label: 'Food category', cell: (l) => dash(d(l).foodCategory) },
+    payeeCol('Supplier'),
+    { label: 'Quantity', num: true, cell: (l) => (d(l).quantity ? <span className="whitespace-nowrap">{d(l).quantity} {d(l).unit}</span> : '—') },
+    ...moneyCols(),
+  ],
+  utilities: [
+    dateCol, idCol,
+    { label: 'Utility type', cell: (l) => dash(d(l).utilityType) },
+    payeeCol('Provider'),
+    { label: 'Billing period', cell: (l) => <span className="whitespace-nowrap">{monthText(d(l).billingPeriod)}</span> },
+    { label: 'Bill number', cell: (l) => <span className="nums">{dash(d(l).billNumber)}</span> },
+    ...moneyCols(),
+  ],
+  maintenance: [
+    dateCol, idCol,
+    { label: 'Maintenance type', cell: (l) => dash(d(l).maintenanceType) },
+    descCol('Work description'), payeeCol('Vendor / service provider'), ...moneyCols(),
+  ],
+  transportation: [
+    dateCol, idCol,
+    { label: 'Type', cell: (l) => dash(d(l).transportType) },
+    { label: 'Vehicle number', cell: (l) => <span className="nums whitespace-nowrap">{dash(d(l).vehicleNumber)}</span> },
+    descCol(), payeeCol(), ...moneyCols(),
+  ],
+  administrative: [
+    dateCol, idCol, { label: 'Expense type', cell: (l) => dash(d(l).expenseType) }, descCol(), payeeCol(), ...moneyCols(),
+  ],
+  marketing: [
+    dateCol, idCol, descCol('Campaign / activity'), { label: 'Marketing type', cell: (l) => dash(d(l).marketingType) },
+    payeeCol('Agency / vendor'), ...moneyCols(),
+  ],
+  other: [dateCol, idCol, descCol(), payeeCol(), ...moneyCols()],
 }
 
-/** "B2B collected externally": the partner collected the commission from the guest, so the resort doesn't pay it out. */
-function ExternalCheck({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 px-4 py-3">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#0b241e]" />
-      <span>
-        <span className="block text-[15px] font-medium text-dark">B2B collected externally</span>
-        <span className="block text-sm text-slate-500">
-          Tick if the partner collected this commission from the guest themselves. The resort then receives the booking total minus the commission,
-          it isn't taken off again as an expense, and it counts as settled on the booking.
-        </span>
-      </span>
-    </label>
-  )
+/** "Water Bottle ×100, Toilet Cleaner ×20 L" (the description of an inventory line is "PUR-00001 · items"). */
+function purchasedItems(l: ExpenseLine): string {
+  const i = l.description.indexOf(' · ')
+  return (i >= 0 ? l.description.slice(i + 3) : l.description) || '—'
 }
+
+// ---- Page ----------------------------------------------------------------------
 
 export function Expenses() {
+  const { data, deleteExpense } = useStore()
   const { user } = useAuth()
-  const { data, addExpense, updateExpense, deleteExpense } = useStore()
   const canEdit = can(user, 'edit_expenses')
-  const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
+  const toast = useToast()
+  const [params] = useSearchParams()
+  const tab = pickTab(TABS, params.get('tab'))
 
-  const [villa, setVilla] = useState(ALL_ROOMS)
-  const [open, setOpen] = useState(false)
-  const [editId, setEditId] = useState<string | null>(null)
-  const [form, setForm] = useState(BLANK)
-  const [agentFilter, setAgentFilter] = useState('')
-  const [pickedRef, setPickedRef] = useState('')
-  const [err, setErr] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [delId, setDelId] = useState<string | null>(null)
-  const delRow = delId ? data.expenses.find((x) => x.id === delId) : undefined
+  const [query, setQuery] = useState('')
+  const [range, setRange] = useState<RangeKey>('all')
+  const [custom, setCustom] = useState({ from: '', to: '' })
+  const [payee, setPayee] = useState('')
+  const [status, setStatus] = useState<PayStatus | ''>('')
+  const [page, setPage] = useState(0)
+  const [removing, setRemoving] = useState<ExpenseLine | null>(null)
+  const [removeState, setRemoveState] = useState({ saving: false, error: '' })
 
-  const pending = useMemo(() => pendingCommissions(data), [data])
-  const pendingTotal = pending.reduce((s, p) => s + p.pending, 0)
-  const agents = useMemo(() => {
-    const m = new Map<string, { count: number; total: number }>()
-    for (const p of pending) {
-      const a = m.get(p.agent) ?? { count: 0, total: 0 }
-      m.set(p.agent, { count: a.count + 1, total: a.total + p.pending })
+  const lines = useMemo(() => expenseLines(data), [data])
+  const dates = rangeDates(range, custom)
+
+  // KPIs: the chosen date range, or this month when no range is chosen
+  const kpiRange: [string, string] = range === 'all' ? rangeDates('this-month', custom) : dates
+  const kpi = useMemo(() => {
+    const inR = lines.filter((l) => inRange(l.date, kpiRange))
+    const total = inR.reduce((s, l) => s + l.total, 0)
+    const paid = inR.reduce((s, l) => s + l.paid, 0)
+    return { total, paid, pending: total - paid }
+  }, [lines, kpiRange[0], kpiRange[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const kpiWhen = range === 'all' ? `This month · ${monthText(TODAY_ISO.slice(0, 7)).replace(/^(\w+)/, (m) => longMonth(m))}` : RANGE_LABELS[range] === 'Custom range'
+    ? `${custom.from ? fmtDate(custom.from) : 'Start'} – ${custom.to ? fmtDate(custom.to) : 'today'}`
+    : RANGE_LABELS[range]
+
+  const payees = useMemo(() => [...new Set(lines.map((l) => l.payee).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [lines])
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return lines.filter((l) => {
+      if (tab !== 'all' && slug(l.tab) !== tab) return false
+      if (!inRange(l.date, dates)) return false
+      if (payee && l.payee !== payee) return false
+      if (status && l.status !== status) return false
+      if (q) {
+        const hay = [l.no, l.description, l.payee, l.tab, l.purchase?.ref, l.booking?.ref, l.booking?.guest].join(' ').toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [lines, tab, query, dates[0], dates[1], payee, status]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => setPage(0), [tab, query, range, custom.from, custom.to, payee, status])
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
+  const current = Math.min(page, pages - 1)
+  const shown = rows.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE)
+  const cols = COLUMNS[tab] ?? COLUMNS.all
+  const hasMenu = canEdit && shown.some((l) => l.kind === 'manual')
+  const filtered = query || range !== 'all' || payee || status
+
+  async function remove() {
+    if (!removing) return
+    setRemoveState({ saving: true, error: '' })
+    try {
+      await deleteExpense(removing.key)
+      toast.show('Expense removed', `${removing.no} · ${formatINR(removing.total)}`)
+      setRemoving(null)
+      setRemoveState({ saving: false, error: '' })
+    } catch (e) {
+      setRemoveState({ saving: false, error: errMsg(e) })
     }
-    return [...m.entries()].map(([name, v]) => ({ name, ...v }))
-  }, [pending])
-  const shownPending = agentFilter ? pending.filter((p) => p.agent === agentFilter) : pending
-
-  const rows = useMemo(
-    () => data.expenses.filter((e) => villa === ALL_ROOMS || bookingHasRoom(e.villa, villa)).sort((a, b) => (a.date < b.date ? 1 : -1)),
-    [data.expenses, villa],
-  )
-  const total = rows.reduce((s, r) => s + r.amount, 0)
-  // B2B commission is recorded here automatically: each B2B booking's unpaid commission shows as a Pending line
-  // (booked on the booking date) until it is paid through B2B Payment
-  const pendingRows = useMemo(
-    () => pending.filter((p) => villa === ALL_ROOMS || bookingHasRoom(p.booking.villa, villa)),
-    [pending, villa],
-  )
-  const pendingShown = pendingRows.reduce((s, p) => s + p.pending, 0)
-  type Line = { kind: 'expense'; date: string; e: (typeof rows)[number] } | { kind: 'pending'; date: string; p: PendingCommission }
-  const lines: Line[] = useMemo(() => [
-    ...rows.map((e) => ({ kind: 'expense' as const, date: e.date, e })),
-    ...pendingRows.map((p) => ({ kind: 'pending' as const, date: p.booking.createdAt || p.booking.checkIn, p })),
-  ].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)), [rows, pendingRows])
-
-  const isB2b = form.category === B2B_CATEGORY
-  const linked = isB2b && !editId && form.bookingRef.trim()
-    ? data.bookings.find((b) => sameName(b.ref, form.bookingRef) && sourceType(b) === 'B2B')
-    : undefined
-  const linkedPending = linked ? pending.find((p) => p.booking.ref === linked.ref) : undefined
-  const categories = EXPENSE_CATEGORIES.includes(form.category) ? EXPENSE_CATEGORIES : [...EXPENSE_CATEGORIES, form.category]
-
-  function startAdd(b2b = false, ref?: string) {
-    const base: ExpenseForm = { ...BLANK, date: TODAY_ISO, category: b2b ? B2B_CATEGORY : DEFAULT_CATEGORY }
-    const p = ref ? pending.find((x) => sameName(x.booking.ref, ref)) : undefined
-    setForm(p ? fillFromPending(base, p) : ref ? { ...base, bookingRef: ref } : base)
-    setPickedRef(p?.booking.ref ?? '')
-    setAgentFilter('')
-    setErr('')
-    setEditId(null)
-    setOpen(true)
-  }
-  function startEdit(id: string) {
-    const e = data.expenses.find((x) => x.id === id)
-    if (!e) return
-    const full = isFullProperty(e.villa)
-    setForm({ date: e.date, category: e.category, rooms: full ? [] : bookingRooms(e.villa), fullProperty: full, bookingRef: e.bookingRef ?? '', description: e.description, amount: String(e.amount), external: !!e.external })
-    setPickedRef('')
-    setErr('')
-    setEditId(id)
-    setOpen(true)
-  }
-  function pick(ref: string) {
-    setPickedRef(ref)
-    const p = pending.find((x) => x.booking.ref === ref)
-    if (p) setForm((f) => fillFromPending(f, p))
-  }
-
-  // /expenses?add=b2b(&ref=RE-00004) opens Add expense → B2B Payment (e.g. from a booking page)
-  useEffect(() => {
-    if (params.get('add') !== 'b2b') return
-    if (canEdit) startAdd(true, params.get('ref') ?? undefined)
-    setParams({}, { replace: true })
-  }, [params]) // startAdd reads the current pending list; run only when the query changes
-
-  async function save() {
-    if (!form.date) { setErr('Pick a date.'); return }
-    if (!form.fullProperty && form.rooms.length === 0) { setErr('Pick at least one room (or Full Property).'); return }
-    const amount = Number(form.amount)
-    if (!form.amount.trim() || !Number.isFinite(amount) || amount <= 0) { setErr('Enter an amount more than ₹0.'); return }
-    // Link to the booking's own ref when it matches one (in any letter case)
-    const typed = form.bookingRef.trim()
-    const bookingRef = data.bookings.find((b) => sameName(b.ref, typed))?.ref ?? typed
-    // "collected externally" belongs to B2B commission entries; it is sent only when ticked, or to clear it
-    const wasExternal = editId ? !!data.expenses.find((x) => x.id === editId)?.external : false
-    const external = isB2b && form.external
-    const fields = {
-      date: form.date, category: form.category, villa: form.fullProperty ? FULL_PROPERTY : form.rooms.join(', '), bookingRef,
-      description: form.description.trim(), amount: Math.round(amount),
-      ...(external ? { external: true } : wasExternal ? { external: false } : {}),
-    }
-    setBusy(true)
-    if (editId) await updateExpense(editId, fields)
-    else await addExpense(fields)
-    setBusy(false)
-    setOpen(false)
-    setEditId(null)
-  }
-  async function confirmDelete() {
-    if (!delId) return
-    setBusy(true)
-    await deleteExpense(delId)
-    setBusy(false)
-    setDelId(null)
   }
 
   return (
-    <>
+    <div>
       <PageTitle
         title="Expenses"
-        subtitle={
-          <>
-            Total shown: <span className="nums font-semibold text-due">{formatINR(total)}</span>
-            {pendingShown > 0 && <> · B2B commission pending: <span className="nums font-semibold text-due">{formatINR(pendingShown)}</span></>}
-          </>
-        }
-        actions={
-          <>
-            <select value={villa} onChange={(e) => setVilla(e.target.value)} aria-label="Filter by room"
-              className="h-11 rounded-xl border border-slate-300 bg-white px-3.5 pr-9 text-[15px] text-dark focus:border-ink focus:ring-2 focus:ring-ink/20 focus:outline-none">
-              <option>{ALL_ROOMS}</option>
-              {ROOM_OPTIONS.map((v) => (<option key={v}>{v}</option>))}
-            </select>
-            {canEdit && <button type="button" onClick={() => startAdd()} className={solidBtnCls}><Plus size={17} /> Add expense</button>}
-          </>
-        }
+        subtitle="Manage and track all resort expenses and payments."
+        actions={canEdit && (
+          <Link to="/expenses/new" className={solidBtnCls}><Plus size={17} aria-hidden /> Add Expense</Link>
+        )}
       />
 
-      <div className={`${refCardCls} mb-4 flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between`}>
-        <div className="min-w-0">
-          <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Pending B2B commissions</div>
-          {pending.length ? (
-            <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="nums font-display text-[28px] font-semibold leading-none text-due">{formatINR(pendingTotal)}</span>
-              <span className="text-sm text-slate-500">{plural(pending.length, 'booking')} · {plural(agents.length, 'agent')}</span>
-            </div>
-          ) : (
-            <div className="mt-1.5 text-[15px] text-slate-600">No B2B commission is waiting to be paid.</div>
-          )}
+      <div className="mb-6 grid gap-4 md:grid-cols-3">
+        <KpiCard label="Total expenses" value={formatINR(kpi.total)} sub={kpiWhen} />
+        <div className="rounded-2xl border border-[#e6e1d6] bg-white px-5 py-5">
+          <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Total paid</div>
+          <div className="nums mt-3 font-display text-[34px] font-semibold leading-none text-[#24603e]">{formatINR(kpi.paid)}</div>
+          <div className="mt-3 text-sm text-slate-500">Paid {range === 'all' ? 'this month' : 'in this period'}</div>
         </div>
-        {canEdit && pending.length > 0 && (
-          <button type="button" onClick={() => startAdd(true)} className={outlineBtnCls}>Pay B2B commission</button>
-        )}
+        <KpiCard label="Pending payments" value={formatINR(kpi.pending)} tone="due" sub={`Outstanding ${range === 'all' ? 'this month' : 'in this period'}`} />
       </div>
 
-      <div className={`${refCardCls} overflow-hidden`}>
+      <div className="mb-5 grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+        <label className="relative block">
+          <span className="sr-only">Search expenses</span>
+          <Search size={17} aria-hidden className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by expense ID, description or vendor" className={`${fieldCls} !pl-10`}
+          />
+        </label>
+        <label className="block">
+          <span className="sr-only">Date range</span>
+          <select value={range} onChange={(e) => setRange(e.target.value as RangeKey)} className={`${fieldCls} lg:w-44`}>
+            {(Object.keys(RANGE_LABELS) as RangeKey[]).map((k) => <option key={k} value={k}>{k === 'all' ? 'Date range' : RANGE_LABELS[k]}</option>)}
+          </select>
+        </label>
+        <label className="block">
+          <span className="sr-only">Paid to</span>
+          <select value={payee} onChange={(e) => setPayee(e.target.value)} className={`${fieldCls} lg:w-48`}>
+            <option value="">Paid to</option>
+            {payees.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </label>
+        <label className="block">
+          <span className="sr-only">Payment status</span>
+          <select value={status} onChange={(e) => setStatus(e.target.value as PayStatus | '')} className={`${fieldCls} lg:w-44`}>
+            <option value="">Payment status</option>
+            {PAY_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </label>
+      </div>
+      {range === 'custom' && (
+        <div className="-mt-2 mb-5 flex flex-wrap items-end gap-3">
+          <label className="block">
+            <span className="mb-1 block text-sm text-slate-600">From</span>
+            <input type="date" value={custom.from} max={custom.to || undefined} onChange={(e) => setCustom({ ...custom, from: e.target.value })} className={`${fieldCls} w-44`} />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-sm text-slate-600">To</span>
+            <input type="date" value={custom.to} min={custom.from || undefined} onChange={(e) => setCustom({ ...custom, to: e.target.value })} className={`${fieldCls} w-44`} />
+          </label>
+        </div>
+      )}
+
+      <TabBar tabs={TABS} active={tab} label="Expense categories" />
+
+      {tab === 'inventory' && (
+        <div className="mb-4"><InfoNote>Inventory purchases appear here automatically from Inventory → Add Stock. Edit and Remove are handled from the original purchase in Inventory.</InfoNote></div>
+      )}
+      {tab === 'b2b' && (
+        <div className="mb-4"><InfoNote>Commission records are generated automatically from eligible B2B bookings. Edit and Remove are not available here.</InfoNote></div>
+      )}
+
+      <div className={tableWrapCls}>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] border-collapse text-[15px]">
-            <thead className="border-b border-[#eee8dc]">
+          <table className="w-full min-w-[900px]">
+            <thead className="bg-[#faf8f3]">
               <tr>
-                <th scope="col" className={`${thCls} pl-5`}>Date</th><th scope="col" className={thCls}>Category</th><th scope="col" className={thCls}>Room</th>
-                <th scope="col" className={thCls}>Booking</th><th scope="col" className={thCls}>Description</th>
-                <th scope="col" className={`${thCls} text-right`}>Amount</th><th scope="col" className={`${thCls} pr-5`}><span className="sr-only">Actions</span></th>
+                {cols.map((c) => <th key={c.label} scope="col" className={c.num ? thNumCls : thCls}>{c.label}</th>)}
+                {hasMenu && <th scope="col" className={thCls}><span className="sr-only">Actions</span></th>}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#eee8dc]">
-              {lines.map((line) => {
-                if (line.kind === 'pending') {
-                  const p = line.p
-                  return (
-                    <tr key={`pending-${p.booking.ref}`} className="bg-due-soft/40">
-                      <td className="nums py-3.5 pr-4 pl-5 whitespace-nowrap text-slate-600">{fmtDate(line.date)}</td>
-                      <td className="px-4 py-3.5">
-                        <span className="inline-flex flex-wrap gap-1.5">
-                          <span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[13px] font-medium ${CATEGORY_PILL[B2B_CATEGORY] ?? 'bg-slate-100 text-slate-600'}`}>{B2B_CATEGORY}</span>
-                          <span className="inline-flex whitespace-nowrap rounded-full bg-amber-50 px-2.5 py-0.5 text-[13px] font-medium text-amber-700">Pending</span>
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 text-slate-700">{p.booking.villa}</td>
-                      <td className="px-4 py-3.5"><Link to={`/bookings/${encodeURIComponent(p.booking.ref)}`} className="nums font-medium text-dark underline underline-offset-2 hover:text-ink-hover">{p.booking.ref}</Link></td>
-                      <td className="px-4 py-3.5 text-slate-700">
-                        B2B commission · {p.agent} · {p.booking.guest}
-                        <span className="nums block text-[13px] text-slate-500">
-                          Recorded automatically · commission {formatINR(p.commission)}{p.paid > 0 ? ` · paid ${formatINR(p.paid)}` : ''} · to pay {formatINR(p.pending)}
-                        </span>
-                      </td>
-                      <td className="nums px-4 py-3.5 text-right font-semibold whitespace-nowrap text-amber-700">{formatINR(p.pending)}</td>
-                      <td className="py-3.5 pr-5 pl-4 text-right">
-                        {canEdit && (
-                          <button type="button" onClick={() => startAdd(true, p.booking.ref)} className="whitespace-nowrap text-sm font-medium text-dark underline underline-offset-2 hover:text-ink-hover"
-                            aria-label={`Pay B2B commission for ${p.booking.ref}`}>
-                            Pay
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                }
-                const r = line.e
-                return (
-                <tr key={r.id}>
-                  <td className="nums py-3.5 pr-4 pl-5 whitespace-nowrap text-slate-600">{fmtDate(r.date)}</td>
-                  <td className="px-4 py-3.5"><span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[13px] font-medium ${CATEGORY_PILL[r.category] ?? 'bg-slate-100 text-slate-600'}`}>{r.category}</span></td>
-                  <td className="px-4 py-3.5 text-slate-700">{r.villa}</td>
-                  <td className="px-4 py-3.5">{r.bookingRef ? <Link to={`/bookings/${encodeURIComponent(r.bookingRef)}`} className="nums font-medium text-dark underline underline-offset-2 hover:text-ink-hover">{r.bookingRef}</Link> : <span className="text-slate-300">—</span>}</td>
-                  <td className="px-4 py-3.5 text-slate-700">
-                    {r.sourceRef && (
-                      <Link to={`/inventory/history?q=${encodeURIComponent(r.sourceRef)}`} title="Open in stock history"
-                        className="nums mr-2 inline-flex rounded-full bg-sand px-2.5 py-0.5 text-[13px] font-medium text-dark underline-offset-2 hover:underline">
-                        {r.sourceRef}
-                      </Link>
-                    )}
-                    {r.description}
-                    {r.external && <span className="ml-2 inline-flex rounded-full bg-violet-50 px-2.5 py-0.5 text-[13px] font-medium text-violet-700">collected externally</span>}
-                  </td>
-                  <td className="nums px-4 py-3.5 text-right font-semibold whitespace-nowrap text-due">{formatINR(r.amount)}</td>
-                  <td className="py-3.5 pr-5 pl-4 text-right">
-                    {canEdit && (r.sourceRef ? (
-                      <span className="inline-flex text-slate-400" title={`Created by inventory purchase ${r.sourceRef}. It follows the purchase, so it can't be changed here.`}>
-                        <Lock size={15} aria-label="Created by an inventory purchase" />
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-3">
-                        <button type="button" onClick={() => startEdit(r.id)} className="text-slate-500 hover:text-dark" aria-label={`Edit expense of ${formatINR(r.amount)} on ${fmtDate(r.date)}`}><Pencil size={16} /></button>
-                        <button type="button" onClick={() => setDelId(r.id)} className="text-slate-500 hover:text-red-700" aria-label={`Delete expense of ${formatINR(r.amount)} on ${fmtDate(r.date)}`}><Trash2 size={16} /></button>
-                      </span>
-                    ))}
+            <tbody>
+              {shown.map((l) => (
+                <tr
+                  key={l.key}
+                  className={`${trCls} cursor-pointer hover:bg-[#fbfaf6]`}
+                  onClick={() => navigate(l.path)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) navigate(l.path) }}
+                  tabIndex={0}
+                  aria-label={`${l.no} · ${l.description}`}
+                >
+                  {cols.map((c) => <td key={c.label} className={c.num ? tdNumCls : tdCls}>{c.cell(l)}</td>)}
+                  {hasMenu && (
+                    <td className={`${tdCls} w-14 text-right`}>
+                      {l.kind === 'manual' && (
+                        <RowMenu label={l.no} onEdit={() => navigate(`/expenses/${encodeURIComponent(l.key)}/edit`)} onRemove={() => { setRemoveState({ saving: false, error: '' }); setRemoving(l) }} />
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+              {!shown.length && (
+                <tr className={trCls}>
+                  <td colSpan={cols.length + (hasMenu ? 1 : 0)} className="px-4 py-12 text-center text-[15px] text-slate-500">
+                    {filtered ? 'No expenses match these filters.' : tab === 'all' ? 'No expenses yet.' : `No ${TAB_LABEL[tab]} expenses yet.`}
                   </td>
                 </tr>
-                )
-              })}
-              {lines.length === 0 && <tr><td colSpan={7} className="px-5 py-12 text-center text-[15px] text-slate-500">No expenses for this filter.</td></tr>}
+              )}
             </tbody>
           </table>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#eeeae1] px-4 py-3.5 text-sm text-slate-500">
+          <span>
+            {rows.length ? `Showing ${current * PAGE_SIZE + 1}–${current * PAGE_SIZE + shown.length} of ${rows.length} · latest first` : 'Showing 0 of 0'}
+          </span>
+          {pages > 1 && (
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={current === 0} onClick={() => setPage(current - 1)} className="h-9 rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-medium text-dark hover:bg-slate-50 disabled:opacity-40">Previous</button>
+              <span className="nums">Page {current + 1} of {pages}</span>
+              <button type="button" disabled={current >= pages - 1} onClick={() => setPage(current + 1)} className="h-9 rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-medium text-dark hover:bg-slate-50 disabled:opacity-40">Next</button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {open && canEdit && (
-        <Modal title={editId ? 'Edit expense' : 'Add expense'} subtitle={isB2b && !editId ? 'B2B Payment' : undefined} size="lg" onClose={() => { if (!busy) setOpen(false) }}>
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label className="block">
-                <span className={labelCls}>Category</span>
-                <select value={form.category} onChange={(e) => { setForm({ ...form, category: e.target.value }); setPickedRef('') }} className={fieldCls}>
-                  {categories.map((c) => (<option key={c} value={c}>{CATEGORY_LABEL[c] ?? c}</option>))}
-                </select>
-              </label>
-              <label className="block">
-                <span className={labelCls}>Date</span>
-                <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className={fieldCls} />
-              </label>
-            </div>
-
-            {isB2b && !editId && (
-              <div className="space-y-3 rounded-xl bg-sand p-4">
-                <div className="text-[15px] font-semibold text-dark">Pending commissions</div>
-                {pending.length === 0 ? (
-                  <p className="text-sm text-slate-600">No booking has a B2B commission waiting to be paid. You can still record a payment and link it to a booking below.</p>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)]">
-                      <label className="block min-w-0">
-                        <span className={labelCls}>Agent</span>
-                        <select value={agentFilter} onChange={(e) => { setAgentFilter(e.target.value); setPickedRef('') }} className={fieldCls}>
-                          <option value="">All agents ({pending.length})</option>
-                          {agents.map((a) => (<option key={a.name} value={a.name}>{a.name} ({a.count})</option>))}
-                        </select>
-                      </label>
-                      <label className="block min-w-0">
-                        <span className={labelCls}>Booking</span>
-                        <select value={pickedRef} onChange={(e) => pick(e.target.value)} className={fieldCls}>
-                          <option value="">Choose a booking…</option>
-                          {(agentFilter ? [{ name: agentFilter }] : agents).map((a) => (
-                            <optgroup key={a.name} label={a.name}>
-                              {shownPending.filter((p) => p.agent === a.name).map((p) => (
-                                <option key={p.booking.ref} value={p.booking.ref}>{pendingLabel(p)}</option>
-                              ))}
-                            </optgroup>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                    <p className="text-sm text-slate-600">
-                      {agentFilter
-                        ? <>{agentFilter}: <span className="nums font-semibold text-due">{formatINR(shownPending.reduce((s, p) => s + p.pending, 0))}</span> pending on {plural(shownPending.length, 'booking')}.</>
-                        : 'Picking a booking fills in the room, amount and description.'}
-                    </p>
-                  </>
-                )}
-              </div>
-            )}
-
-            <label className="block">
-              <span className={labelCls}>Amount (₹)</span>
-              <input type="number" inputMode="numeric" min={0} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0" className={fieldCls} />
-              {linked && (
-                <span className={`mt-1.5 block text-sm ${linkedPending && Number(form.amount) > linkedPending.pending ? 'text-due' : 'text-slate-500'}`}>
-                  {linkedPending
-                    ? <>Commission {formatINR(linkedPending.commission)} · paid {formatINR(linkedPending.paid)} · pending {formatINR(linkedPending.pending)}{Number(form.amount) > linkedPending.pending && ' — this is more than the pending amount.'}</>
-                    : `No commission is pending for ${linked.ref}.`}
-                </span>
-              )}
-            </label>
-
-            <div>
-              <span className={labelCls}>Rooms</span>
-              <RoomChips rooms={form.rooms} fullProperty={form.fullProperty} fullHint="Shared across the whole property."
-                onChange={(rooms, full) => setForm({ ...form, rooms, fullProperty: full })} />
-            </div>
-
-            <label className="block">
-              <span className={labelCls}>Linked booking <span className="font-normal text-slate-400">(optional)</span></span>
-              <input value={form.bookingRef} onChange={(e) => { setForm({ ...form, bookingRef: e.target.value }); setPickedRef('') }} placeholder="RE-00004" className={fieldCls} />
-            </label>
-
-            {isB2b && <ExternalCheck checked={form.external} onChange={(v) => setForm({ ...form, external: v })} />}
-
-            <label className="block">
-              <span className={labelCls}>Description</span>
-              <textarea rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={fieldAreaCls} />
-            </label>
-
-            {err && <ErrorNote>{err}</ErrorNote>}
-          </div>
-          <ModalActions onCancel={() => setOpen(false)} onSave={save} saving={busy} label={editId ? 'Save changes' : isB2b ? 'Save B2B payment' : 'Save expense'} />
-        </Modal>
+      {removing && (
+        <DeleteModal
+          title="Remove expense?"
+          name={`${removing.no} · ${removing.description}`}
+          message={<>This removes the expense of {formatINR(removing.total)} to {removing.payee || 'the payee'}{removing.paid ? <> and its {formatINR(removing.paid)} of recorded payments</> : null}.</>}
+          error={removeState.error}
+          saving={removeState.saving}
+          onCancel={() => setRemoving(null)}
+          onConfirm={remove}
+        />
       )}
-
-      {delRow && (
-        <DeleteModal title="Delete this expense?" name={`${delRow.category} · ${fmtDate(delRow.date)}`} error="" saving={busy}
-          message={<>Remove the <span className="font-semibold text-dark">{delRow.category}</span> expense of{' '}
-            <span className="nums font-semibold text-dark">{formatINR(delRow.amount)}</span> on {fmtDate(delRow.date)}{delRow.description ? <> ({delRow.description})</> : null}?</>}
-          onCancel={() => setDelId(null)} onConfirm={confirmDelete} />
-      )}
-    </>
+    </div>
   )
+}
+
+/** "Nov" → "November" for the KPI line. */
+function longMonth(short: string): string {
+  const i = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(short.slice(0, 3))
+  return i < 0 ? short : new Date(2000, i, 1).toLocaleDateString('en-IN', { month: 'long' })
 }
