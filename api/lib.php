@@ -289,6 +289,15 @@ function migrate_expenses_v7(): void {
     $sql = ['x' => 'UPDATE expense_payments SET no = ? WHERE id = ?', 'p' => 'UPDATE purchase_payments SET no = ? WHERE id = ?', 'b' => 'UPDATE expenses SET pay_no = ? WHERE id = ?'][$p['t']];
     $pdo->prepare($sql)->execute([pay_no(), $p['id']]);
   }
+  // Agent IDs (AGT-001) for the agents already set up, in their list order
+  $agents = json_decode((string)$pdo->query("SELECT v FROM app_settings WHERE k = 'agents'")->fetchColumn(), true);
+  if (is_array($agents) && $agents) {
+    foreach ($agents as &$a) {
+      if (is_array($a) && empty($a['code'])) $a['code'] = 'AGT-' . str_pad((string)next_number('AGT'), 3, '0', STR_PAD_LEFT);
+    }
+    unset($a);
+    $pdo->prepare("UPDATE app_settings SET v = ? WHERE k = 'agents'")->execute([json_encode($agents, JSON_UNESCAPED_UNICODE)]);
+  }
 }
 
 /** An expense's category and linked booking as they are stored: "B2B Commission" in any letter case

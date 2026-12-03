@@ -792,6 +792,8 @@ try {
       $st = db()->prepare('SELECT * FROM bookings WHERE ref = ?');
       $st->execute([trim((string)($b['bookingRef'] ?? ''))]);
       $bk = $st->fetch() ?: fail('Choose the B2B booking this commission belongs to.');
+      // A cancelled booking keeps the commission already paid and owes no more (as the Expenses page shows)
+      if ($bk['status'] === 'cancelled') fail("{$bk['ref']} is cancelled: no more commission is due on it.");
       $date = valid_date($b['date'] ?? '');
       if (array_key_exists('external', $b) && !is_bool($b['external'])) fail('Invalid option.');
       $external = !empty($b['external']);
@@ -956,6 +958,15 @@ try {
         ->execute([$f['name'], $f['contact_person'], $f['phone'], $f['email'], $f['address'], $cur['id']]);
     // Its expenses show the new name
     $pdo->prepare('UPDATE expenses SET payee = ? WHERE vendor_id = ?')->execute([$f['name'], $cur['id']]);
+    // Stock purchases name their supplier as text: carry a rename over so they stay with this supplier
+    $old = (string)$cur['name'];
+    if ($old !== $f['name']) {
+      $pdo->prepare('UPDATE stock_purchases SET supplier = ? WHERE supplier = ?')->execute([$f['name'], $old]);
+      $pdo->prepare('UPDATE stock_movements SET supplier = ? WHERE supplier = ?')->execute([$f['name'], $old]);
+      $pdo->prepare("UPDATE expenses SET payee = ?, description = LEFT(REPLACE(description, CONCAT(' · ', ?, ' · '), CONCAT(' · ', ?, ' · ')), 255)
+                     WHERE source_ref IS NOT NULL AND vendor_id IS NULL AND payee = ?")
+          ->execute([$f['name'], $old, $f['name'], $old]);
+    }
     $pdo->commit();
     $st->execute([$cur['id']]);
     json_out(['vendor' => vendor_shape($st->fetch())]);

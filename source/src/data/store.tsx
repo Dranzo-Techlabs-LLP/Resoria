@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ROOMS } from '../lib/config'
 import {
   api, ApiError, setToken, type AdjustmentWrite, type BookingWrite, type ChargeWrite, type CommissionPaymentWrite, type ExpenseWrite,
@@ -126,6 +126,8 @@ const StoreContext = createContext<StoreValue | undefined>(undefined)
 export function StoreProvider({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
   const [data, setData] = useState<AppData>(emptyData)
+  const dataRef = useRef(data)
+  dataRef.current = data
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -222,12 +224,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
   const updateVendor = useCallback(async (id: string, v: VendorWrite) => {
     const { vendor } = await api.updateVendor(id, v)
+    const before = dataRef.current.vendors.find((x) => x.id === id)
+    // A renamed supplier also renames its stock purchases on the server: reload them
+    if (before && before.name !== vendor.name && dataRef.current.inventory.purchases.some((p) => p.supplier.trim().toLowerCase() === before.name.trim().toLowerCase())) {
+      await refresh()
+      return
+    }
     setData((d) => ({
       ...d,
       vendors: d.vendors.map((x) => (x.id === id ? vendor : x)).sort((a, b) => a.name.localeCompare(b.name)),
       expenses: d.expenses.map((e) => (e.vendorId === id ? { ...e, payee: vendor.name } : e)),
     }))
-  }, [])
+  }, [refresh])
   const payCommission = useCallback(async (p: CommissionPaymentWrite) => {
     putExpense((await api.payCommission(p)).expense)
     await refresh() // the booking's balance and stay history change too

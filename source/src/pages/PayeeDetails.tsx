@@ -201,6 +201,7 @@ export function VendorDetails() {
         <VendorModal
           vendor={vendor}
           initialName={title}
+          lockName={!vendor}
           onClose={() => setEditing(false)}
           onSaved={(v) => { if (!sameName(v.name, name)) navigate(`/expenses/vendors/${encodeURIComponent(v.name)}`, { replace: true }) }}
         />

@@ -109,7 +109,7 @@ export function ExpenseDetail() {
         ) : managedBy ? <Pill tone="grey">{managedBy}</Pill> : undefined}
       />
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-6">
           <section className={`${refCardCls} p-5 sm:p-6`} aria-labelledby="exp-info-h">
             <h2 id="exp-info-h" className={`${cardTitleCls} mb-4`}>Expense information</h2>

@@ -263,7 +263,7 @@ export function ExpenseForm() {
         subtitle={editing ? `${current?.no ?? ''} · update the expense details` : 'Record a new expense and its payment'}
         back={back}
       />
-      <form onSubmit={submit} noValidate className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <form onSubmit={submit} noValidate className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-6">
           {/* ---- Expense details ---- */}
           <section className={`${refCardCls} p-5 sm:p-6`} aria-labelledby="exp-details-h">

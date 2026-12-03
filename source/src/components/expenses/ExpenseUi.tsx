@@ -151,7 +151,9 @@ export function RecordPaymentModal({ line, onClose }: { line: ExpenseLine; onClo
 
 // ---- Add / edit vendor -----------------------------------------------------
 
-export function VendorModal({ vendor, initialName = '', onClose, onSaved }: { vendor?: Vendor; initialName?: string; onClose: () => void; onSaved?: (v: Vendor) => void }) {
+/** `lockName`: adding contact details for a supplier known only from stock purchases, which find
+ *  it by name, so the name stays as it is (it can be renamed afterwards with Edit details). */
+export function VendorModal({ vendor, initialName = '', lockName = false, onClose, onSaved }: { vendor?: Vendor; initialName?: string; lockName?: boolean; onClose: () => void; onSaved?: (v: Vendor) => void }) {
   const { addVendor, updateVendor } = useStore()
   const toast = useToast()
   const [f, setF] = useState({
@@ -174,6 +176,7 @@ export function VendorModal({ vendor, initialName = '', onClose, onSaved }: { ve
       if (vendor) {
         await updateVendor(vendor.id, body)
         toast.show('Vendor updated', body.name)
+        onSaved?.({ ...vendor, ...body })
         onClose()
       } else {
         const v = await addVendor(body)
@@ -188,12 +191,12 @@ export function VendorModal({ vendor, initialName = '', onClose, onSaved }: { ve
   }
 
   return (
-    <Modal title={vendor ? 'Edit vendor / supplier' : 'Add new vendor/Supplier'} onClose={() => { if (!saving) onClose() }} size="lg">
+    <Modal title={vendor ? 'Edit vendor / supplier' : lockName ? 'Add contact details' : 'Add new vendor/Supplier'} onClose={() => { if (!saving) onClose() }} size="lg">
       <form onSubmit={submit} noValidate className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="v-name" className={labelCls}>Vendor / supplier name*</label>
-            <input id="v-name" className={fieldCls} value={f.name} onChange={set('name')} placeholder="Enter vendor name" autoFocus maxLength={120} />
+            <input id="v-name" className={`${fieldCls} ${lockName ? '!bg-slate-50 text-slate-600' : ''}`} value={f.name} onChange={set('name')} readOnly={lockName} placeholder="Enter vendor name" autoFocus={!lockName} maxLength={120} />
           </div>
           <div>
             <label htmlFor="v-contact" className={labelCls}>Contact person</label>
