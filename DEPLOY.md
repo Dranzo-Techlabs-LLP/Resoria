@@ -181,6 +181,107 @@ Uploaded guest ID proofs and purchase bills are kept in `public_html/api/uploads
 (blocked from direct download; the app fetches them with a signed-in session).
 The update above doesn't touch that folder, and the backup includes it.
 
+## Automatic deploys from GitHub
+
+Every push to `main` builds the site, admin and API on GitHub, makes the same
+zip as `package.py`, and deploys it with `deploy-resoria.sh` (backup first;
+`config.php`, uploads and data left alone). The workflow is
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). You can also
+start it by hand: GitHub → **Actions → Deploy → Run workflow**.
+
+GitHub connects with an SSH key that can do **one thing only**: run
+`/root/resoria-ci-receive.sh` ([`deploy/ci-receive.sh`](deploy/ci-receive.sh)).
+That script checks the zip, runs the deploy, hides the server IP from the
+GitHub log, and keeps the newest 5 packages and 10 backups in
+`/home/resoriaevora` (it deletes older ones). It refuses a first install,
+because that would print the admin password into the GitHub log. So set up
+the site by hand once (steps 1–9), then let GitHub take over.
+
+### One-time setup on the server (WHM terminal, as root)
+
+1. Put the two scripts in `/root`. In cPanel → File Manager, upload
+   `deploy/deploy-resoria.sh` and `deploy/ci-receive.sh` from this repo into
+   Home, then:
+
+   ```bash
+   H=/home/resoriaevora
+   mv $H/deploy-resoria.sh /root/deploy-resoria.sh
+   mv $H/ci-receive.sh /root/resoria-ci-receive.sh
+   chown root:root /root/deploy-resoria.sh /root/resoria-ci-receive.sh
+   chmod 700 /root/deploy-resoria.sh /root/resoria-ci-receive.sh
+   sed -i 's/\r$//' /root/deploy-resoria.sh /root/resoria-ci-receive.sh   # in case Windows line endings slipped in
+   ```
+
+   Re-upload them the same way whenever either script changes in the repo.
+
+2. Check that SSH lets root in with a key:
+
+   ```bash
+   sshd -T | grep -E '^(port|permitrootlogin|pubkeyauthentication) '
+   ```
+
+   `permitrootlogin` must be `yes`, `prohibit-password`, `without-password` or
+   `forced-commands-only`, and `pubkeyauthentication yes`. Note the `port`.
+
+3. Make the deploy key and lock it to the receive script:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C resoria-github-deploy -f /root/resoria-ci-key
+   mkdir -p /root/.ssh && chmod 700 /root/.ssh
+   echo "command=\"/root/resoria-ci-receive.sh\",restrict $(cat /root/resoria-ci-key.pub)" >> /root/.ssh/authorized_keys
+   chmod 600 /root/.ssh/authorized_keys
+   cat /root/resoria-ci-key
+   ```
+
+   Copy the whole private key that's printed (from `-----BEGIN` to
+   `-----END … KEY-----`) into the GitHub secret below. Then delete it from the
+   server, since only GitHub needs it:
+
+   ```bash
+   shred -u /root/resoria-ci-key /root/resoria-ci-key.pub
+   ```
+
+4. Get the server's host key, so GitHub can be sure it's talking to this
+   server. Use the address and port you connect to over SSH:
+
+   ```bash
+   ssh-keyscan -p 22 <server address>
+   ```
+
+   (change `22` if step 2 showed another port). Keep the printed lines for
+   the `DEPLOY_KNOWN_HOSTS` secret.
+
+### GitHub secrets
+
+GitHub → the repository → **Settings → Secrets and variables → Actions →
+New repository secret**. Add:
+
+| Name | Value |
+|------|-------|
+| `DEPLOY_SSH_HOST` | the server address used in step 4 (secret, so the origin IP stays hidden behind Cloudflare) |
+| `DEPLOY_SSH_PORT` | the SSH port (`22` unless step 2 said otherwise) |
+| `DEPLOY_SSH_KEY` | the private key from step 3 |
+| `DEPLOY_KNOWN_HOSTS` | the lines from step 4 |
+
+Optional: **Settings → Environments → production → Required reviewers** makes
+each deploy wait for someone to click Approve.
+
+### Check it
+
+Push to `main` (or Run workflow) and open the **Actions** tab. The last step
+checks the live site: website 200, admin 200, and the API answering.
+
+| Problem | Fix |
+|---------|-----|
+| "Deploy secrets are not set" | Add the four secrets above. |
+| The deploy step times out | The server firewall (CSF / cPHulk) blocks SSH from GitHub. Allow SSH from GitHub Actions, or ask about a self-hosted runner. |
+| `Permission denied (publickey)` | The `authorized_keys` line from step 3 is missing, or `permitrootlogin` doesn't allow keys. |
+| `Host key verification failed` | `DEPLOY_KNOWN_HOSTS` doesn't match the address in `DEPLOY_SSH_HOST`; redo step 4 with that exact address. |
+| `STOPPED: no api/config.php yet` | First install by hand (steps 1–9). |
+
+To roll back a bad deploy, use **Roll back** below, or revert the commit and
+push: the previous version deploys again.
+
 ## Roll back
 
 ```bash

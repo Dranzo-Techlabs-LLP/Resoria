@@ -1,0 +1,107 @@
+# Builds Resoria and deploys it to the cPanel server on every push to main.
+#
+# Same package as `python -I source/scripts/package.py` on a PC, delivered
+# over SSH to a key that can only run /root/resoria-ci-receive.sh (see
+# DEPLOY.md → "Automatic deploys from GitHub"). That script saves the zip
+# and runs the usual deploy-resoria.sh (backup first, config.php and data
+# left alone).
+#
+# Repository secrets (Settings → Secrets and variables → Actions):
+#   DEPLOY_SSH_HOST      server address (kept secret: the site sits behind Cloudflare)
+#   DEPLOY_SSH_PORT      SSH port (22 unless the server uses another)
+#   DEPLOY_SSH_KEY       private key whose public half is the forced-command key on the server
+#   DEPLOY_KNOWN_HOSTS   the server's host key line(s), from ssh-keyscan
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # "Run workflow" button for a manual redeploy
+
+# One deploy at a time; a newer push waits for the running one instead of cutting it off
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            source/package-lock.json
+            source/website/package-lock.json
+
+      - name: Build the admin app (→ admin/)
+        working-directory: source
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the website (→ site/)
+        working-directory: source/website
+        run: |
+          npm ci
+          npm run build
+          rm -rf ../../site
+          cp -r out ../../site
+
+      - name: Check the PHP API
+        run: |
+          for f in api/*.php source/server/*.php; do php -l "$f"; done
+
+      - name: Package
+        id: pkg
+        run: |
+          python3 -I source/scripts/package.py
+          echo "zip=$(ls -t release/resoria-deploy-*.zip | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the package with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: resoria-deploy
+          path: ${{ steps.pkg.outputs.zip }}
+          retention-days: 14
+
+      - name: Deploy to the server
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          ZIP: ${{ steps.pkg.outputs.zip }}
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_KEY" ] || [ -z "$KNOWN_HOSTS" ]; then
+            echo "::error::Deploy secrets are not set (see DEPLOY.md → Automatic deploys from GitHub)"
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+          # The server's key only runs resoria-ci-receive.sh: it reads the zip from stdin
+          ssh -i ~/.ssh/deploy_key -p "${SSH_PORT:-22}" \
+              -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+              "root@$SSH_HOST" "$(basename "$ZIP") ${GITHUB_SHA::7}" < "$ZIP"
+
+      - name: Check the live site
+        run: |
+          sleep 5
+          site=$(curl -s -o /dev/null -w '%{http_code}' https://resoriaevora.com/)
+          admin=$(curl -s -o /dev/null -w '%{http_code}' https://resoriaevora.com/admin/)
+          api=$(curl -s -X POST https://resoriaevora.com/api/login -H 'Content-Type: application/json' -d '{}')
+          echo "website $site · admin $admin · api $api"
+          [ "$site" = 200 ] && [ "$admin" = 200 ] && grep -q 'Incorrect email or password' <<<"$api"
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
