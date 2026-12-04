@@ -156,9 +156,11 @@ export function ModalActions({ onCancel, onSave, saving, label }: { onCancel: ()
 
 /** "Delete X?" confirmation for a settings row. */
 export function DeleteModal({
-  title, name, message, error, saving, onCancel, onConfirm,
+  title, name, message, error, saving, onCancel, onConfirm, confirmLabel = 'Delete',
 }: {
   title: string
+  /** The red button's word, e.g. "Remove" when the dialog asks "Remove …?" */
+  confirmLabel?: string
   name: string
   message: ReactNode
   error: string
@@ -174,7 +176,7 @@ export function DeleteModal({
         <button type="button" onClick={onCancel} disabled={saving} className={outlineBtnCls}>Keep it</button>
         <button type="button" onClick={onConfirm} disabled={saving}
           className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-red-700 px-5 text-[15px] font-semibold text-white transition-colors hover:bg-red-800 disabled:opacity-60">
-          {saving ? 'Deleting…' : 'Delete'}
+          {saving ? `${confirmLabel.replace(/e$/, '')}ing…` : confirmLabel}
         </button>
       </div>
     </Modal>

@@ -4,7 +4,7 @@ import { can, useAuth } from '../auth/AuthContext'
 import { useStore } from '../data/store'
 import { api, openFile } from '../lib/api'
 import { fmtDate, formatINR } from '../lib/format'
-import { commissionRate, expenseLines, monthText, type ExpenseLine } from '../lib/expenses'
+import { commissionRate, expenseLines, expensesListPath, monthText, type ExpenseLine } from '../lib/expenses'
 import { cardTitleCls, linkCls, outlineBtnCls, outlineDangerBtnCls, refCardCls, solidBtnCls } from '../components/styles'
 import { PageTitle } from '../components/ui/PageTitle'
 import { Pill } from '../components/ui/Pill'
@@ -37,6 +37,8 @@ export function ExpenseDetail() {
   const e = line.expense
   const det = e?.details ?? {}
   const pct = line.total > 0 ? (line.paid / line.total) * 100 : 0
+  // Back to the Expenses tab last open; the expense's own tab when there is none
+  const listPath = expensesListPath(line.kind === 'manual' ? slug(line.tab) : line.kind)
 
   async function remove() {
     if (!line) return
@@ -44,7 +46,7 @@ export function ExpenseDetail() {
     try {
       await deleteExpense(line.key)
       toast.show('Expense removed', `${line.no} · ${formatINR(line.total)}`)
-      navigate('/expenses')
+      navigate(listPath)
     } catch (err) {
       setRemoveState({ saving: false, error: errMsg(err) })
     }
@@ -98,7 +100,7 @@ export function ExpenseDetail() {
   return (
     <div>
       <PageTitle
-        back={{ to: line.kind === 'manual' ? `/expenses?tab=${slug(line.tab)}` : `/expenses?tab=${line.kind}`, label: 'Back to Expenses' }}
+        back={{ to: listPath, label: 'Back to Expenses' }}
         title={<span className="nums">{line.no}</span>}
         tag={<span className="flex items-center gap-2"><Pill tone="grey">{line.tab}</Pill><PayStatusPill status={line.status} /></span>}
         actions={line.kind === 'manual' && canEdit ? (
@@ -152,6 +154,7 @@ export function ExpenseDetail() {
       {removing && (
         <DeleteModal
           title="Remove expense?"
+          confirmLabel="Remove"
           name={`${line.no} · ${line.description}`}
           message={<>This removes the expense of {formatINR(line.total)} to {line.payee || 'the payee'}{line.paid ? <> and its {formatINR(line.paid)} of recorded payments</> : null}.</>}
           error={removeState.error}

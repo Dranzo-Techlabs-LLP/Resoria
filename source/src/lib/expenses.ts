@@ -213,3 +213,18 @@ export function monthText(ym?: string): string {
   const [y, m] = ym.split('-').map(Number)
   return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
 }
+
+// ---- The Expenses tab last open, so leaving an expense returns to it ----
+
+const LIST_TAB_KEY = 'resoria.expenses.tab'
+
+export function rememberExpensesTab(tab: string): void {
+  try { sessionStorage.setItem(LIST_TAB_KEY, tab) } catch { /* storage blocked: fall back to the expense's own tab */ }
+}
+
+/** The Expenses list on the tab last open there, or on `fallbackTab` when none is remembered. */
+export function expensesListPath(fallbackTab: string): string {
+  let tab = ''
+  try { tab = sessionStorage.getItem(LIST_TAB_KEY) ?? '' } catch { /* storage blocked */ }
+  return `/expenses?tab=${encodeURIComponent(tab || fallbackTab)}`
+}

@@ -456,7 +456,8 @@ function get_booking(string $ref): ?array {
   );
 }
 
-function bootstrap_payload(): array {
+/** Everything the admin app loads at sign-in, for $me (vendor contact details only with view_expenses). */
+function bootstrap_payload(?array $me = null): array {
   $pdo = db();
 
   $bookings = $pdo->query('SELECT * FROM bookings ORDER BY created_at DESC, ref DESC')->fetchAll();
@@ -473,7 +474,7 @@ function bootstrap_payload(): array {
   $payBy = [];
   foreach ($pdo->query('SELECT * FROM expense_payments ORDER BY date ASC, seq ASC')->fetchAll() as $p) $payBy[$p['expense_id']][] = $p;
   $expenses = array_map(fn($e) => expense_shape($e, $payBy[$e['id']] ?? []), $pdo->query('SELECT * FROM expenses ORDER BY date DESC, id DESC')->fetchAll());
-  $vendors = array_map('Weland\\vendor_shape', $pdo->query('SELECT * FROM vendors ORDER BY name ASC')->fetchAll());
+  $vendors = $me !== null && !in_array('view_expenses', role_rights($me['role']), true) ? [] : array_map('Weland\\vendor_shape', $pdo->query('SELECT * FROM vendors ORDER BY name ASC')->fetchAll());
 
   $users = array_map(fn($u) => public_user($u), $pdo->query('SELECT * FROM users ORDER BY id ASC')->fetchAll());
 

@@ -5,7 +5,7 @@ import { can, useAuth } from '../auth/AuthContext'
 import { useStore } from '../data/store'
 import { fmtDate, formatINR, TODAY_ISO } from '../lib/format'
 import {
-  commissionRate, EXPENSE_TABS, expenseLines, inRange, monthText, PAY_STATUSES, RANGE_LABELS, rangeDates,
+  commissionRate, EXPENSE_TABS, expenseLines, inRange, monthText, PAY_STATUSES, RANGE_LABELS, rangeDates, rememberExpensesTab,
   type ExpenseLine, type PayStatus, type RangeKey,
 } from '../lib/expenses'
 import { fieldCls, solidBtnCls } from '../components/styles'
@@ -131,6 +131,7 @@ export function Expenses() {
   const toast = useToast()
   const [params] = useSearchParams()
   const tab = pickTab(TABS, params.get('tab'))
+  useEffect(() => { rememberExpensesTab(tab) }, [tab])
 
   const [query, setQuery] = useState('')
   const [range, setRange] = useState<RangeKey>('all')
@@ -322,6 +323,7 @@ export function Expenses() {
       {removing && (
         <DeleteModal
           title="Remove expense?"
+          confirmLabel="Remove"
           name={`${removing.no} · ${removing.description}`}
           message={<>This removes the expense of {formatINR(removing.total)} to {removing.payee || 'the payee'}{removing.paid ? <> and its {formatINR(removing.paid)} of recorded payments</> : null}.</>}
           error={removeState.error}

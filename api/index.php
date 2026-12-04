@@ -158,7 +158,7 @@ try {
   }
 
   if ($method === 'GET' && $path === 'bootstrap') {
-    json_out(bootstrap_payload());
+    json_out(bootstrap_payload($me));
   }
 
   // ---------- Bookings ----------
