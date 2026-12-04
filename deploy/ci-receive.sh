@@ -46,9 +46,16 @@ chmod 600 "$H/$NAME"
 echo "Received $NAME (commit $SHA, $(du -h "$H/$NAME" | cut -f1))"
 
 # ---- Deploy (the server IP is hidden from the GitHub log: the site is behind Cloudflare)
-IP=$(awk '/^ip:/{print $2}' /var/cpanel/userdata/$U/main)
+# (the same lookup as deploy-resoria.sh: the domain's userdata, the account file, the main IP)
+DOMAIN=$(awk '/^main_domain:/{print $2}' /var/cpanel/userdata/$U/main)
+IP=$(awk '/^ip:/{print $2; exit}' "/var/cpanel/userdata/$U/$DOMAIN" 2>/dev/null || true)
+[ -n "$IP" ] || IP=$(awk -F= '/^IP=/{print $2; exit}' "/var/cpanel/users/$U" 2>/dev/null || true)
+[ -n "$IP" ] || IP=$( { tr -d '[:space:]' < /var/cpanel/mainip; } 2>/dev/null || true)
+[[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP=''
+# Hide that IP; if none was found, hide every IPv4 address instead (sed "s//…/" would fail)
+if [ -n "$IP" ]; then MASK="s/${IP//./\\.}/[server]/g"; else MASK='s/[0-9]{1,3}(\.[0-9]{1,3}){3}/[address]/g'; fi
 set +e
-bash "$DEPLOY" 2>&1 | sed "s/${IP//./\\.}/[server]/g"
+bash "$DEPLOY" 2>&1 | sed -E "$MASK"
 STATUS=${PIPESTATUS[0]}
 set -e
 [ "$STATUS" = 0 ] || fail "deploy-resoria.sh failed (exit $STATUS); the backup it made is listed above"

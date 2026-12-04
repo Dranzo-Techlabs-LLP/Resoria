@@ -15,7 +15,17 @@ fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 
 [ -f /var/cpanel/userdata/$U/main ] || fail "no cPanel account called $U on this server"
 DOMAIN=${DOMAIN:-$(awk '/^main_domain:/{print $2}' /var/cpanel/userdata/$U/main)}
-IP=$(awk '/^ip:/{print $2}' /var/cpanel/userdata/$U/main)
+# The site's IP, for checking it on this server. The account's "main" file usually has
+# no ip: line; the domain's own userdata file and the account file do. Last resort: the
+# server's main IP. Empty if none is found (the checks then go through the DNS).
+server_ip() {
+  local ip
+  ip=$(awk '/^ip:/{print $2; exit}' "/var/cpanel/userdata/$U/$DOMAIN" 2>/dev/null || true)
+  [ -n "$ip" ] || ip=$(awk -F= '/^IP=/{print $2; exit}' "/var/cpanel/users/$U" 2>/dev/null || true)
+  [ -n "$ip" ] || ip=$( { tr -d '[:space:]' < /var/cpanel/mainip; } 2>/dev/null || true)
+  [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && printf '%s' "$ip" || true
+}
+IP=$(server_ip)
 PHP=$(command -v php) || fail "php is not on the PATH"
 uapi_ok() {
   local out
@@ -30,7 +40,7 @@ if [ "$(dirname "$ZIP")" = "$WEB" ]; then
   mv "$ZIP" "$H/"
   ZIP=$H/$(basename "$ZIP")
 fi
-say "Domain $DOMAIN  (server IP $IP)"
+say "Domain $DOMAIN  (server IP ${IP:-not found: checks will go through the DNS})"
 echo "Package $ZIP"
 
 # ---- Requirements
@@ -132,10 +142,12 @@ grep -q 'status: 1' <<<"$(uapi --user=$U SSL toggle_ssl_redirect_for_domains dom
 
 # ---- Check it, on this server (whatever the DNS says)
 say "Checking"
-R=(--resolve "$DOMAIN:443:$IP" --resolve "$DOMAIN:80:$IP" -sk -o /dev/null -w '%{http_code}')
-echo "website  $(curl "${R[@]}" https://$DOMAIN/)"
-echo "admin    $(curl "${R[@]}" https://$DOMAIN/admin/)"
-echo "api      $(curl --resolve "$DOMAIN:443:$IP" -sk -X POST https://$DOMAIN/api/login -H 'Content-Type: application/json' -d '{}')"
+ON=()
+[ -n "$IP" ] && ON=(--resolve "$DOMAIN:443:$IP" --resolve "$DOMAIN:80:$IP")
+R=(-sk --max-time 20 -o /dev/null -w '%{http_code}')
+echo "website  $(curl ${ON[@]+"${ON[@]}"} "${R[@]}" https://$DOMAIN/)"
+echo "admin    $(curl ${ON[@]+"${ON[@]}"} "${R[@]}" https://$DOMAIN/admin/)"
+echo "api      $(curl ${ON[@]+"${ON[@]}"} -sk --max-time 20 -X POST https://$DOMAIN/api/login -H 'Content-Type: application/json' -d '{}')"
 echo "(expected: 200, 200, and {\"error\":\"Incorrect email or password.\"})"
 
 if [ -n "$ADMIN_PASS" ]; then
