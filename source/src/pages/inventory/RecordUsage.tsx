@@ -141,7 +141,7 @@ export function RecordUsage() {
               <p className="mt-4 rounded-xl bg-due-soft px-4 py-3 text-sm text-due">
                 No departments are set up yet, so usage can’t be recorded.{' '}
                 {canMaster
-                  ? <>Add them in <Link to="/configuration?tab=departments" className={linkCls}>Configuration → Departments</Link>.</>
+                  ? <>Add them in <Link to="/configuration/departments" className={linkCls}>Configuration → Departments</Link>.</>
                   : 'Ask an administrator to add them in Configuration → Departments.'}
               </p>
             )}

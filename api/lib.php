@@ -18,6 +18,27 @@ use PDO;
 const CAPACITY_ROOMS = [
   'Haven', 'Elysian', 'Solace', 'Sylvane', 'Zephyr', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'Dorm 1', 'Dorm 2', 'Party Hall',
 ];
+/** Category of each room (ROOMS in src/lib/config.ts). */
+const ROOM_CATEGORY_OF = [
+  'Haven' => 'Premium', 'Elysian' => 'Premium', 'Solace' => 'Premium', 'Sylvane' => 'Premium', 'Zephyr' => 'Premium',
+  'S1' => 'Suite Rooms', 'S2' => 'Suite Rooms', 'S3' => 'Suite Rooms', 'S4' => 'Suite Rooms', 'S5' => 'Suite Rooms', 'S6' => 'Suite Rooms',
+  'Dorm 1' => 'Dormitory', 'Dorm 2' => 'Dormitory', 'Party Hall' => 'Party Hall',
+];
+/** Dormitories: booked in full or by the bed. The Party Hall: booked for the full day or by the hour. */
+const DORM_ROOMS = ['Dorm 1', 'Dorm 2'];
+const HALL_ROOMS = ['Party Hall'];
+
+/** Price units of Configuration → Rooms: each room's own rate (a dormitory in full, the hall for a full day),
+ *  plus a per-bed rate for each dormitory ("Dorm 1#bed") and a per-hour rate for the hall ("Party Hall#hour"). */
+function price_units(): array {
+  $out = [];
+  foreach (CAPACITY_ROOMS as $r) {
+    $out[] = $r;
+    if (in_array($r, DORM_ROOMS, true)) $out[] = "$r#bed";
+    if (in_array($r, HALL_ROOMS, true)) $out[] = "$r#hour";
+  }
+  return $out;
+}
 
 // Every right a role can hold (same list as the admin's Roles & Rights checklist, src/lib/permissions.ts)
 const ALL_RIGHTS = [
@@ -428,6 +449,9 @@ function booking_shape(array $b, array $payments, array $charges = [], array $ev
     'cancellationCharge' => $int($b['cancellation_charge'] ?? null) ?? 0,
     // nightly rate of each room when booked ({"Haven": 6500, …}); splits a group booking's revenue by room
     'roomRates'          => (object)room_rates_of($b['room_rates'] ?? null),
+    // one line per room: booking type (night, dormitory in full or by the bed, hall for the day or by the hour), rate, quantity, amount
+    'roomLines'          => room_lines_of($b['room_lines'] ?? null),
+    'allProperty'        => (int)($b['all_property'] ?? 0) === 1,
     'charges' => array_map(fn($c) => [
       'id' => $c['id'], 'category' => $c['category'], 'item' => $c['item'], 'qty' => (int)$c['qty'],
       'rate' => (int)$c['rate'], 'total' => (int)$c['total'], 'at' => $c['at'], 'paymentId' => $c['payment_id'] ?? null,
@@ -513,7 +537,7 @@ function bootstrap_payload(?array $me = null): array {
 // ==================================================================
 
 /** Bump when ensure_schema() gains steps. */
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 function column_exists(string $table, string $col): bool {
   $st = db()->prepare('SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
@@ -749,6 +773,15 @@ function ensure_schema(bool $force = false): void {
     $pdo->prepare("INSERT INTO app_settings (k, v) VALUES ('expenses_v7', '1')")->execute();
   }
 
+  // v8: rates per room (weekday / weekend / season), dormitory by the bed, hall by the hour; each booking keeps
+  // one line per room (booking type, rate, quantity, amount) and whether it was booked as the whole property
+  add_column('bookings', 'room_lines', 'TEXT NULL');
+  add_column('bookings', 'all_property', 'TINYINT NOT NULL DEFAULT 0');
+  if ($pdo->query("SELECT v FROM app_settings WHERE k = 'pricing_v8'")->fetchColumn() === false) {
+    migrate_pricing_v8();
+    $pdo->prepare("INSERT INTO app_settings (k, v) VALUES ('pricing_v8', '1')")->execute();
+  }
+
   $pdo->prepare("INSERT INTO app_settings (k, v) VALUES ('schema_version', ?) ON DUPLICATE KEY UPDATE v = VALUES(v)")
       ->execute([(string)SCHEMA_VERSION]);
 }
@@ -759,6 +792,39 @@ const DEFAULT_CANCELLATION_POLICY = "Cancellation 15 days or more before check-i
   . "Cancellation less than 7 days before check-in, or no-show: the advance is not refundable.\n"
   . "Date changes are subject to room availability.\n"
   . "Refunds are made to the original payment method within 7 working days.";
+
+/** v8: the rates set per room category become each room's own rates; seasons with the same name and dates
+ *  become one season with a rate for every room of their categories. The old lists stay as they were. */
+function migrate_pricing_v8(): void {
+  $s = settings_payload();
+  $save = fn(string $k, array $v) => db()->prepare('INSERT INTO app_settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)')
+    ->execute([$k, json_encode($v, JSON_UNESCAPED_UNICODE)]);
+  if (!$s['unitRates']) {
+    $rates = [];
+    foreach (CAPACITY_ROOMS as $room) {
+      foreach ($s['standardRates'] as $std) {
+        if (($std['category'] ?? '') !== ROOM_CATEGORY_OF[$room]) continue;
+        $wd = (int)($std['weekday'] ?? 0);
+        $we = (int)($std['weekend'] ?? 0);
+        if ($wd > 0 || $we > 0) $rates[] = ['unit' => $room, 'weekday' => $wd, 'weekend' => $we];
+      }
+    }
+    if ($rates) $save('unitRates', $rates);
+  }
+  if (!$s['seasons'] && $s['seasonalRates']) {
+    $seasons = [];
+    foreach ($s['seasonalRates'] as $old) {
+      $k = mb_strtolower(trim((string)$old['name'])) . '|' . $old['from'] . '|' . $old['to'];
+      if (!isset($seasons[$k])) $seasons[$k] = ['id' => (string)$old['id'], 'name' => (string)$old['name'], 'from' => $old['from'], 'to' => $old['to'], 'rates' => []];
+      foreach (CAPACITY_ROOMS as $room) {
+        if (ROOM_CATEGORY_OF[$room] === ($old['category'] ?? '') && (int)$old['rate'] > 0) $seasons[$k]['rates'][$room] = (int)$old['rate'];
+      }
+    }
+    $list = array_values(array_filter($seasons, fn($x) => $x['rates']));
+    usort($list, fn($a, $b) => $a['from'] <=> $b['from']);
+    if ($list) $save('seasons', $list);
+  }
+}
 
 /** room_rates column (JSON) → [room => nightly rate]; only whole, non-negative rates. */
 function room_rates_of(?string $json): array {
@@ -925,14 +991,91 @@ function next_number(string $name): int {
 // ---------------- Configuration lists ----------------
 
 const SETTINGS_KEYS = ['agents', 'otaPlatforms', 'referrers', 'menuItems', 'hallRates', 'departments',
-                       'standardRates', 'seasonalRates', 'weekendNights'];
+                       'standardRates', 'seasonalRates', 'weekendNights', 'unitRates', 'seasons', 'employees'];
 
 // Room pricing (Configuration → Room pricing): rates are set per room category
 const ROOM_CATEGORIES = ['Premium', 'Suite Rooms', 'Dormitory', 'Party Hall'];
 /** Nights priced at the weekend rate until changed: Friday and Saturday (0 = Sunday … 6 = Saturday). */
 const DEFAULT_WEEKEND_NIGHTS = [5, 6];
 /** Settings that are room prices: edited with the room-settings right, like the per-room base rate. */
-const PRICING_KEYS = ['standardRates', 'seasonalRates', 'weekendNights'];
+const PRICING_KEYS = ['standardRates', 'seasonalRates', 'weekendNights', 'unitRates', 'seasons'];
+
+/** "Dorm 1 · per bed", "Party Hall · per hour" or the room name. */
+function unit_label(string $unit): string {
+  if (str_ends_with($unit, '#bed')) return substr($unit, 0, -4) . ' · per bed';
+  if (str_ends_with($unit, '#hour')) return substr($unit, 0, -5) . ' · per hour';
+  return $unit;
+}
+
+// ---------------- Room lines of a booking ----------------
+
+/** Booking types a room can have: a dormitory in full or by the bed, the hall for a full day or by the hour. */
+function room_line_types(string $room): array {
+  if (in_array($room, DORM_ROOMS, true)) return ['dorm-full', 'dorm-partial'];
+  if (in_array($room, HALL_ROOMS, true)) return ['hall-day', 'hall-hourly'];
+  return ['room'];
+}
+
+/**
+ * Cleans a booking's room lines: one line per room of the booking, in its order. Each line's amount is what
+ * the room is charged; when the amounts don't add up to the booking total (the total was changed) every
+ * line changes by the same percentage of its calculated amount, and the last line takes the rounding.
+ * Returns [] when no lines are sent.
+ */
+function clean_room_lines($value, array $rooms, int $total): array {
+  if (!is_array($value) || !$value) return [];
+  $whole = function ($v, string $what, int $max = 100000000): int {
+    if (!is_numeric($v) || (float)$v < 0 || (float)$v > $max) fail("Enter a valid $what.");
+    return (int)round((float)$v);
+  };
+  $byRoom = [];
+  foreach ($value as $row) {
+    if (!is_array($row)) fail('Invalid room line.');
+    $room = trim((string)($row['room'] ?? ''));
+    if (!in_array($room, $rooms, true)) fail("“{$room}” is not one of the booking's rooms.");
+    if (isset($byRoom[$room])) fail("{$room} is listed twice.");
+    $types = room_line_types($room);
+    $type = (string)($row['type'] ?? $types[0]);
+    if (!in_array($type, $types, true)) fail("Choose how {$room} is booked.");
+    $line = ['room' => $room, 'type' => $type, 'rate' => $whole($row['rate'] ?? 0, "rate for {$room}"),
+             'calc' => $whole($row['calc'] ?? 0, "calculated amount for {$room}"), 'amount' => $whole($row['amount'] ?? 0, "amount for {$room}"),
+             'nights' => max(1, $whole($row['nights'] ?? 1, 'number of nights', 366))];
+    if ($type === 'dorm-partial') {
+      $g = $whole($row['guests'] ?? 0, "number of guests in {$room}", 500);
+      if ($g < 1) fail("Enter the number of guests in {$room}.");
+      $line['guests'] = $g;
+    }
+    if ($type === 'hall-hourly') {
+      $h = $whole($row['hours'] ?? 0, "number of hours for {$room}", 24);
+      if ($h < 1) fail("Enter the number of hours for {$room} (1 to 24).");
+      $line['hours'] = $h;
+    }
+    $byRoom[$room] = $line;
+  }
+  $lines = [];
+  foreach ($rooms as $r) {
+    if (!isset($byRoom[$r])) fail("Add the booking details of {$r}.");
+    $lines[] = $byRoom[$r];
+  }
+  if (array_sum(array_column($lines, 'amount')) !== $total) {
+    $calc = array_sum(array_column($lines, 'calc'));
+    $weights = $calc > 0 ? array_column($lines, 'calc') : array_fill(0, count($lines), 1);
+    $sum = array_sum($weights);
+    $given = 0;
+    foreach ($lines as $i => &$l) {
+      $l['amount'] = $i === count($lines) - 1 ? $total - $given : (int)round($total * $weights[$i] / $sum);
+      $given += $l['amount'];
+    }
+    unset($l);
+  }
+  return $lines;
+}
+
+/** room_lines column (JSON) → list of lines ([] for older bookings). */
+function room_lines_of(?string $json): array {
+  $v = json_decode((string)$json, true);
+  return is_array($v) ? array_values(array_filter($v, 'is_array')) : [];
+}
 
 function settings_payload(): array {
   $out = array_fill_keys(SETTINGS_KEYS, []);
@@ -987,6 +1130,65 @@ function clean_settings(string $key, $value): array {
                 'weekend' => $rate($row['weekend'] ?? null, "{$cat} weekend rate", false)];
     }
     usort($out, fn($a, $b) => $catOrder($a['category']) <=> $catOrder($b['category']));
+    return $out;
+  }
+  if ($key === 'unitRates') {
+    $units = price_units();
+    foreach ($value as $row) {
+      if (!is_array($row)) fail('Invalid list entry.');
+      $unit = (string)($row['unit'] ?? '');
+      if (!in_array($unit, $units, true)) fail('Unknown room in the rates.');
+      if (isset($seen[$unit])) fail(unit_label($unit) . ' is listed twice.');
+      $seen[$unit] = 1;
+      $wd = $rate($row['weekday'] ?? null, unit_label($unit) . ' weekday rate', false);
+      $we = $rate($row['weekend'] ?? null, unit_label($unit) . ' weekend rate', false);
+      if ($wd > 0 || $we > 0) $out[] = ['unit' => $unit, 'weekday' => $wd, 'weekend' => $we];
+    }
+    usort($out, fn($a, $b) => array_search($a['unit'], $units, true) <=> array_search($b['unit'], $units, true));
+    return $out;
+  }
+  if ($key === 'seasons') {
+    $units = price_units();
+    foreach ($value as $row) {
+      if (!is_array($row)) fail('Invalid list entry.');
+      $name = $str($row['name'] ?? '', 80);
+      if ($name === '') fail('Give each season a name, e.g. Christmas & New Year.');
+      $from = $row['from'] ?? '';
+      $to = $row['to'] ?? '';
+      if (!$date($from) || !$date($to)) fail("Enter the start and end dates of {$name}.");
+      if ($to < $from) fail("{$name} ends before it starts.");
+      $rates = [];
+      foreach ((is_array($row['rates'] ?? null) ? $row['rates'] : []) as $unit => $v) {
+        if (!in_array((string)$unit, $units, true)) fail("{$name} has a rate for an unknown room.");
+        $n = $rate($v, unit_label((string)$unit) . " rate for {$name}", false);
+        if ($n > 0) $rates[(string)$unit] = $n;
+      }
+      if (!$rates) fail("Enter at least one rate for {$name}.");
+      // A night can have only one seasonal rate for a room
+      foreach ($out as $o) {
+        if ($from <= $o['to'] && $o['from'] <= $to && array_intersect_key($rates, $o['rates'])) {
+          fail("{$name} overlaps {$o['name']} for the same rooms. Change the dates so they don't overlap.");
+        }
+      }
+      $sorted = [];
+      foreach ($units as $u) if (isset($rates[$u])) $sorted[$u] = $rates[$u];
+      $out[] = ['id' => $id($row['id'] ?? ''), 'name' => $name, 'from' => $from, 'to' => $to, 'rates' => $sorted];
+    }
+    usort($out, fn($a, $b) => [$a['from'], $a['name']] <=> [$b['from'], $b['name']]);
+    return $out;
+  }
+  if ($key === 'employees') {
+    $codes = [];
+    foreach ($value as $row) {
+      if (!is_array($row)) fail('Invalid list entry.');
+      $name = $str($row['name'] ?? '', 120);
+      if ($name === '') fail('Enter the name of each employee.');
+      $code = $str($row['code'] ?? '', 20);
+      if ($code !== '' && isset($codes[mb_strtolower($code)])) fail("Employee ID {$code} is used twice.");
+      if ($code !== '') $codes[mb_strtolower($code)] = 1;
+      $out[] = ['id' => $id($row['id'] ?? ''), 'name' => $name, 'code' => $code, 'designation' => $str($row['designation'] ?? '', 80),
+                'phone' => $str($row['phone'] ?? '', 40), 'active' => !empty($row['active'])];
+    }
     return $out;
   }
   if ($key === 'seasonalRates') {

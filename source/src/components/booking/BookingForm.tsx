@@ -1,21 +1,24 @@
 // ------------------------------------------------------------------
-//  New / Edit booking form (change sheet 3.0 rows 36–45): guest, stay,
-//  source, payment and notes on the left, a live sticky summary with the
-//  submit button on the right (below the form on small screens).
+//  New / Edit booking form: guest details, stay details, payment, booking
+//  source and notes on the left, a live sticky summary with the submit
+//  button on the right (below the form on small screens).
 // ------------------------------------------------------------------
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { can, useAuth } from '../../auth/AuthContext'
-import { effectiveRate, useStore } from '../../data/store'
+import { useStore } from '../../data/store'
 import { api, openFile, readFileUpload, type BookingWrite, type FileUpload } from '../../lib/api'
 import { PAY_METHODS, addDays, agentCommission, isCancelled, isInHouse, nightsOf, roomPaid, sourceType } from '../../lib/booking'
 import { FULL_PROPERTY, ROOM_NAMES, bookingRooms, roomCapacity } from '../../lib/config'
-import { describeCounts, priceStay } from '../../lib/pricing'
-import { fmtDateShort, formatINR } from '../../lib/format'
-import { ChoiceChips, MultiChips } from '../ui/Chips'
+import {
+  choiceText, defaultType, lineQtyText, lineRateUnit, nightKinds, priceLine, scaleAmounts, type LinePrice, type RoomChoice,
+} from '../../lib/pricing'
+import { fmtDateShort, formatINR, parseISO } from '../../lib/format'
+import { ChoiceChips } from '../ui/Chips'
 import { bigPrimaryBtnCls, capsLabelCls, cardTitleCls, fieldAreaCls, fieldCls, labelCls, refCardCls } from '../styles'
 import type { AppData, Booking, BookingSource, NamedOption } from '../../types'
 import { DocumentField, Field, MoneyInput, SelectBox, invalidCls, isAllowedDocument } from './FormParts'
+import { RoomPicker } from './RoomPicker'
 
 const SOURCES: readonly BookingSource[] = ['Direct', 'B2B', 'OTA', 'Management Referral']
 type PayMethod = (typeof PAY_METHODS)[number]
@@ -34,7 +37,8 @@ interface FormState {
   guest: string
   phone: string
   place: string
-  rooms: string[]
+  choices: RoomChoice[] // one per room picked, with how it is booked (dormitory / hall)
+  allProperty: boolean // "Book all property": every free room, dormitories in full, the hall for the full day
   checkIn: string
   checkOut: string
   adults: string
@@ -50,31 +54,55 @@ interface FormState {
   notes: string
 }
 
-/** Room amount for the chosen rooms and dates, night by night (Configuration → Room pricing); 0 when a night has no rate. */
-function calcTotal(data: AppData, rooms: string[], checkIn: string, checkOut: string): number {
-  return priceStay(data, rooms, checkIn, checkOut).total
+/**
+ * Prices the picked rooms night by night (Configuration → Rooms). An edit that keeps the dates and how a room
+ * is booked keeps the rates the booking was made with.
+ */
+function priceRooms(data: AppData, choices: RoomChoice[], checkIn: string, checkOut: string, booking?: Booking): LinePrice[] {
+  const stayUnchanged = !!booking && booking.checkIn === checkIn && booking.checkOut === checkOut
+  return choices.map((c) => {
+    const fresh = priceLine(data, c, checkIn, checkOut)
+    const saved = stayUnchanged ? booking?.roomLines?.find((l) => l.room === c.room) : undefined
+    if (saved && saved.type === c.type && (saved.guests ?? 0) === (c.guests ?? 0) && (saved.hours ?? 0) === (c.hours ?? 0) && saved.calc > 0) {
+      return { ...fresh, rate: saved.rate, calc: saved.calc, unpriced: 0, uniform: fresh.uniform }
+    }
+    if (stayUnchanged && !booking?.roomLines?.length && c.type === 'room' && booking?.roomRates?.[c.room]) {
+      const r = booking.roomRates[c.room]
+      return { ...fresh, rate: r, calc: r * fresh.nights, unpriced: 0, uniform: true }
+    }
+    return fresh
+  })
 }
+const calcOf = (lines: LinePrice[]) => (lines.length && lines.every((l) => l.unpriced === 0) ? lines.reduce((s, l) => s + l.calc, 0) : 0)
+/** Rooms in ROOMS order. */
+const ordered = (choices: RoomChoice[]) => ROOM_NAMES.flatMap((r) => choices.filter((c) => c.room === r))
 
 function initialState(data: AppData, booking?: Booking, room?: string, checkIn?: string): FormState {
   if (!booking) {
     return {
       guest: '', phone: '', place: '',
-      rooms: room ? [room] : [], checkIn: checkIn ?? '', checkOut: checkIn ? addDays(checkIn, 1) : '',
+      choices: room && ROOM_NAMES.includes(room) ? [{ room, type: defaultType(room) }] : [], allProperty: false,
+      checkIn: checkIn ?? '', checkOut: checkIn ? addDays(checkIn, 1) : '',
       adults: '', kids: '0',
       source: '', agent: '', platform: '', referrer: '',
       total: '', totalManual: false, advance: '', method: '', notes: '',
     }
   }
   const rooms = bookingRooms(booking.villa).filter((r) => ROOM_NAMES.includes(r))
+  const choices: RoomChoice[] = rooms.map((r) => {
+    const l = booking.roomLines?.find((x) => x.room === r)
+    return l ? { room: r, type: l.type, guests: l.guests, hours: l.hours } : { room: r, type: defaultType(r) }
+  })
   const type = sourceType(booking)
   const detail = (booking.sourceDetail ?? '').trim()
   const adv = booking.payments.find((p) => p.advance)
-  const calc = calcTotal(data, rooms, booking.checkIn, booking.checkOut)
+  const calc = calcOf(priceRooms(data, choices, booking.checkIn, booking.checkOut, booking))
   return {
     guest: booking.guest,
     phone: booking.phone,
     place: booking.place ?? '',
-    rooms,
+    choices,
+    allProperty: !!booking.allProperty || booking.villa === FULL_PROPERTY,
     checkIn: booking.checkIn,
     checkOut: booking.checkOut,
     adults: String(booking.adults ?? Math.max(1, booking.guests - (booking.kids ?? 0))),
@@ -137,16 +165,6 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
   // ---- Derived values ----
   const datesOk = !!f.checkIn && !!f.checkOut && f.checkOut > f.checkIn
   const nights = datesOk ? nightsOf(f) : 0
-  const rooms = ROOM_NAMES.filter((r) => f.rooms.includes(r)) // ROOMS order
-  const villa = booking?.villa === FULL_PROPERTY && rooms.length === ROOM_NAMES.length ? FULL_PROPERTY : rooms.join(', ')
-  const roomsKey = rooms.join('|')
-  const pricing = useMemo(
-    () => priceStay(data, roomsKey ? roomsKey.split('|') : [], f.checkIn, f.checkOut),
-    [data, roomsKey, f.checkIn, f.checkOut],
-  )
-  const calculated = pricing.total
-  const totalStr = f.totalManual ? f.total : calculated > 0 ? String(calculated) : ''
-  const total = Number(totalStr || 0)
   const advance = Number(f.advance || 0)
   const adults = Number(f.adults || 0)
   const kids = Number(f.kids || 0)
@@ -162,18 +180,26 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
     }
     return m
   }, [data.bookings, booking?.ref, datesOk, f.checkIn, f.checkOut])
-  const clashes = rooms.filter((r) => taken.has(r))
-  // "Book all rooms": every room that's free for the chosen dates
+  // "Book all property": every room that's free on the chosen dates (it follows a change of dates)
   const freeRooms = ROOM_NAMES.filter((r) => !taken.has(r))
-  const allFreeChosen = freeRooms.length > 0 && freeRooms.every((r) => rooms.includes(r))
-  // Nightly rate of each room (its average over the stay): splits a group booking's revenue by room.
-  // An edit that keeps the dates keeps the rates the booking was made with.
-  const stayUnchanged = !!booking && booking.checkIn === f.checkIn && booking.checkOut === f.checkOut
-  const priced = (r: string) => pricing.rooms.find((x) => x.room === r)
-  const rateOf = (r: string) =>
-    (stayUnchanged ? booking?.roomRates?.[r] : undefined) ?? (priced(r)?.unpriced === 0 ? priced(r)!.average : effectiveRate(r, data))
+  const choices: RoomChoice[] = f.allProperty ? freeRooms.map((room) => ({ room, type: defaultType(room) })) : ordered(f.choices)
+  const rooms = choices.map((c) => c.room)
+  const villa = booking?.villa === FULL_PROPERTY && rooms.length === ROOM_NAMES.length ? FULL_PROPERTY : rooms.join(', ')
+  const choicesKey = JSON.stringify(choices)
+  const lines = useMemo(
+    () => priceRooms(data, JSON.parse(choicesKey) as RoomChoice[], f.checkIn, f.checkOut, booking),
+    [data, choicesKey, f.checkIn, f.checkOut, booking],
+  )
+  const missing = lines.filter((l) => l.unpriced > 0).map((l) => l.room)
+  const calculated = calcOf(lines)
+  const totalStr = f.totalManual ? f.total : calculated > 0 ? String(calculated) : ''
+  const total = Number(totalStr || 0)
+  // Room breakup: follows the total amount (a changed total changes every room by the same percentage)
+  const amounts = scaleAmounts(lines.map((l) => l.calc), total)
+  const clashes = rooms.filter((r) => taken.has(r))
+  const nightList = useMemo(() => (datesOk ? nightKinds(data, f.checkIn, f.checkOut) : []), [data, datesOk, f.checkIn, f.checkOut])
 
-  const capacity = rooms.reduce((s, r) => s + (data.villaOverrides[r]?.maxGuests ?? roomCapacity(r).max), 0)
+  const capacity = choices.reduce((s, c) => s + (c.type === 'dorm-partial' ? c.guests ?? 0 : data.villaOverrides[c.room]?.maxGuests ?? roomCapacity(c.room).max), 0)
   const overCapacity = rooms.length > 0 && adults + kids > capacity
 
   // B2B commission: keep the saved figure while agent and amount are unchanged
@@ -275,6 +301,10 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
     const source = f.source as BookingSource
     const sourceDetail = source === 'B2B' ? f.agent : source === 'OTA' ? f.platform : source === 'Management Referral' ? f.referrer : ''
     const sameStay = !!booking && booking.villa === villa && booking.checkIn === f.checkIn && booking.checkOut === f.checkOut
+    const roomLines = lines.map((l, i) => ({
+      room: l.room, type: l.type, rate: l.rate, nights: l.nights, calc: l.calc, amount: amounts[i],
+      ...(l.type === 'dorm-partial' ? { guests: l.guests } : {}), ...(l.type === 'hall-hourly' ? { hours: l.hours } : {}),
+    }))
     const input: BookingWrite = {
       guest: f.guest.trim(),
       phone: f.phone.trim(),
@@ -294,7 +324,10 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
       source,
       sourceDetail,
       commission: source === 'B2B' ? commission : 0,
-      roomRates: Object.fromEntries(rooms.map((r) => [r, rateOf(r)])),
+      // each room's charged amount per night: splits the booking's revenue by room
+      roomRates: Object.fromEntries(roomLines.map((l) => [l.room, Math.round(l.amount / Math.max(1, l.nights))])),
+      roomLines,
+      allProperty: f.allProperty,
       advance,
       advanceMethod: advance > 0 ? f.method : undefined,
       notes: f.notes.trim(),
@@ -309,7 +342,7 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
   }
 
   // ---- Summary text ----
-  const roomText = villa === FULL_PROPERTY ? 'Full Property' : rooms.join(', ')
+  const roomText = f.allProperty ? 'All property' : choices.map(choiceText).join(', ')
   const stayText = datesOk ? `${fmtDateShort(f.checkIn)} – ${fmtDateShort(f.checkOut)} · ${plural(nights, 'night', 'nights')}` : ''
   const guestText = f.adults ? [plural(adults, 'adult', 'adults'), kids > 0 ? plural(kids, 'kid', 'kids') : ''].filter(Boolean).join(', ') : ''
 
@@ -321,11 +354,11 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
       </>
     )
   } else if (!f.totalManual && calculated > 0) {
-    totalHint = describeCounts(pricing.counts, rooms.length > 1) || `Room rate × ${plural(nights, 'night', 'nights')}`
+    totalHint = rooms.length > 1 ? `Room-wise amounts in the booking summary` : `${choiceText(choices[0])} · ${lineQtyText(lines[0])}`
   } else if (rooms.length && datesOk && calculated === 0) {
-    totalHint = pricing.missing.length
-      ? `No rate for ${joinList(pricing.missing)} on ${pricing.missing.length === 1 && pricing.rooms.find((x) => x.room === pricing.missing[0])!.unpriced < nights ? 'some of these nights' : 'these nights'}. Set it in Configuration → Room pricing, or enter the amount.`
-      : 'No room rate set in Configuration → Room pricing. Enter the amount.'
+    totalHint = missing.length
+      ? `No rate for ${joinList(missing)} on these dates. Set it in Configuration → Rooms, or enter the amount.`
+      : 'No room rate set in Configuration → Rooms. Enter the amount.'
   }
 
   return (
@@ -341,8 +374,8 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
           </div>
         )}
 
-        {/* A · Guest details */}
-        <Section title="A · Guest details">
+        {/* Guest details */}
+        <Section title="Guest details">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Guest name*" htmlFor="bk-guest" error={shown('guest')}>
               <input id="bk-guest" className={`${fieldCls} ${shown('guest') ? invalidCls : ''}`} value={f.guest} autoComplete="off"
@@ -367,41 +400,11 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
           </div>
         </Section>
 
-        {/* B–E are locked once the guest is in-house */}
+        {/* Stay, payment, source and notes are locked once the guest is in-house */}
         <fieldset disabled={guestOnly} className={`min-w-0 space-y-5 ${guestOnly ? 'opacity-60' : ''}`} aria-label={guestOnly ? 'Locked after check-in' : undefined}>
-        {/* B · Stay details */}
-        <Section title="B · Stay details">
-          <div role="group" aria-labelledby="bk-rooms-label">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-              <span id="bk-rooms-label" className={capsLabelCls}>Rooms*</span>
-              {!guestOnly && freeRooms.length > 1 && (
-                <button
-                  type="button"
-                  className="mb-2 text-sm font-medium text-dark underline underline-offset-2 hover:text-ink-hover"
-                  onClick={() => { set('rooms', allFreeChosen ? [] : freeRooms); touch('rooms') }}
-                >
-                  {allFreeChosen
-                    ? 'Clear all rooms'
-                    : freeRooms.length === ROOM_NAMES.length ? `Book all rooms (${freeRooms.length})` : `Book all available rooms (${freeRooms.length})`}
-                </button>
-              )}
-            </div>
-            <MultiChips
-              options={ROOM_NAMES}
-              value={rooms}
-              onChange={(v) => { set('rooms', v); touch('rooms') }}
-              isDisabled={(r) => taken.has(r)}
-              title={(r) => {
-                const b = taken.get(r)
-                return b ? `Booked by ${b.guest} (${b.ref}), ${fmtDateShort(b.checkIn)} – ${fmtDateShort(b.checkOut)}` : undefined
-              }}
-            />
-            {roomsMessage
-              ? <p className="mt-2 text-[13px] text-red-700">{roomsMessage}</p>
-              : taken.size > 0 && <p className="mt-2 text-[13px] text-slate-500">Greyed-out rooms are already booked for these dates.</p>}
-          </div>
-
-          <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {/* Stay details: the dates first, then the rooms free on them */}
+        <Section title="Stay details">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <Field label="Check-in*" htmlFor="bk-in" error={shown('checkIn')} hint={inHouse ? 'Locked after check-in.' : undefined}>
               <input id="bk-in" type="date" className={`${fieldCls} ${shown('checkIn') ? invalidCls : ''}`} value={f.checkIn} disabled={inHouse}
                 aria-invalid={!!shown('checkIn') || undefined} onChange={(e) => setCheckIn(e.target.value)} onBlur={() => touch('checkIn')} />
@@ -421,6 +424,22 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
                 onChange={(e) => set('kids', e.target.value.replace(/\D/g, '').slice(0, 3))} />
             </Field>
           </div>
+          {nightList.length > 0 && <NightRates nights={nightList} />}
+
+          <div className="mt-5">
+            <RoomPicker
+              choices={choices}
+              onChange={(v) => { setF((s) => ({ ...s, choices: v, allProperty: false })); touch('rooms') }}
+              taken={taken}
+              checkIn={f.checkIn}
+              checkOut={f.checkOut}
+              allProperty={f.allProperty}
+              onAllProperty={(on) => { setF((s) => ({ ...s, allProperty: on, choices: on ? s.choices : [] })); touch('rooms') }}
+              freeRooms={freeRooms}
+              locked={guestOnly}
+              message={roomsMessage}
+            />
+          </div>
           {overCapacity && (
             <p className="mt-3 rounded-xl bg-due-soft px-4 py-2.5 text-[13px] text-due">
               {plural(adults + kids, 'guest', 'guests')} is more than the selected {rooms.length === 1 ? 'room holds' : 'rooms hold'} ({capacity}). Add a room or check the guest count.
@@ -428,49 +447,8 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
           )}
         </Section>
 
-        {/* C · Booking source */}
-        <Section title="C · Booking source">
-          <div role="group" aria-labelledby="bk-source-label">
-            <span id="bk-source-label" className={capsLabelCls}>Source*</span>
-            <ChoiceChips options={SOURCES} value={f.source} onChange={(v) => { set('source', v); touch('source') }} />
-            {shown('source') && <p className="mt-2 text-[13px] text-red-700">{shown('source')}</p>}
-          </div>
-
-          {f.source === 'B2B' && (
-            <div className="mt-5 space-y-4">
-              <DetailSelect id="bk-agent" label="Agent name*" placeholder="Select agent" value={f.agent}
-                options={data.settings.agents} error={shown('agent')} emptyText="No agents yet." configTab="agents" configLabel="Add agents in Configuration"
-                onChange={(v) => { set('agent', v); touch('agent') }} />
-              <InfoBox>
-                <span className="font-semibold text-dark">B2B commission:</span> calculated from the agent’s configuration
-                {' '}(<span className="nums font-medium text-dark">{f.agent ? formatINR(commission) : 'select an agent'}</span>) and recorded
-                {' '}automatically under Expenses as pending. Pay it from there when it’s due.
-              </InfoBox>
-            </div>
-          )}
-          {f.source === 'OTA' && (
-            <div className="mt-5">
-              <DetailSelect id="bk-ota" label="OTA platform*" placeholder="Select platform" value={f.platform}
-                options={data.settings.otaPlatforms} error={shown('platform')} emptyText="No OTA platforms yet." configTab="ota" configLabel="Add OTA platforms in Configuration"
-                onChange={(v) => { set('platform', v); touch('platform') }} />
-            </div>
-          )}
-          {f.source === 'Management Referral' && (
-            <div className="mt-5 space-y-4">
-              <DetailSelect id="bk-ref" label="Referred by*" placeholder="Select management member" value={f.referrer}
-                options={data.settings.referrers} error={shown('referrer')} emptyText="No management members yet." configTab="referrers" configLabel="Add referrers in Configuration"
-                onChange={(v) => { set('referrer', v); touch('referrer') }} />
-              <InfoBox>
-                <span className="font-semibold text-dark">Calculated amount:</span>{' '}
-                <span className="nums font-medium text-dark">{calculated > 0 ? formatINR(calculated) : '—'}</span>, kept for management reporting.
-                {' '}Set the final amount under Payment: it can be reduced, increased or ₹0 for a complimentary stay.
-              </InfoBox>
-            </div>
-          )}
-        </Section>
-
-        {/* D · Payment */}
-        <Section title="D · Payment">
+        {/* Payment */}
+        <Section title="Payment">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={totalStr ? 'Total amount (editable if authorised)' : 'Total amount'} htmlFor="bk-total" error={shown('total')} hint={totalHint}>
               <MoneyInput id="bk-total" value={totalStr} placeholder="Auto-calculated" disabled={!canEditAmount} invalid={!!shown('total')}
@@ -492,8 +470,49 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
           </div>
         </Section>
 
-        {/* E · Notes */}
-        <Section title="E · Notes">
+        {/* Booking source */}
+        <Section title="Booking source">
+          <div role="group" aria-labelledby="bk-source-label">
+            <span id="bk-source-label" className={capsLabelCls}>Source*</span>
+            <ChoiceChips options={SOURCES} value={f.source} onChange={(v) => { set('source', v); touch('source') }} />
+            {shown('source') && <p className="mt-2 text-[13px] text-red-700">{shown('source')}</p>}
+          </div>
+
+          {f.source === 'B2B' && (
+            <div className="mt-5 space-y-4">
+              <DetailSelect id="bk-agent" label="Agent name*" placeholder="Select agent" value={f.agent}
+                options={data.settings.agents} error={shown('agent')} emptyText="No agents yet." configTo="/configuration/vendors?tab=agents" configLabel="Add agents in Configuration"
+                onChange={(v) => { set('agent', v); touch('agent') }} />
+              <InfoBox>
+                <span className="font-semibold text-dark">B2B commission:</span> worked out on the total amount in Payment
+                {' '}(<span className="nums font-medium text-dark">{f.agent ? formatINR(commission) : 'select an agent'}</span>{f.agent && total > 0 ? <> on {formatINR(total)}</> : null}) and recorded
+                {' '}automatically under Expenses as pending. Pay it from there when it’s due.
+              </InfoBox>
+            </div>
+          )}
+          {f.source === 'OTA' && (
+            <div className="mt-5">
+              <DetailSelect id="bk-ota" label="OTA platform*" placeholder="Select platform" value={f.platform}
+                options={data.settings.otaPlatforms} error={shown('platform')} emptyText="No OTA platforms yet." configTo="/configuration/sources?tab=ota" configLabel="Add OTA platforms in Configuration"
+                onChange={(v) => { set('platform', v); touch('platform') }} />
+            </div>
+          )}
+          {f.source === 'Management Referral' && (
+            <div className="mt-5 space-y-4">
+              <DetailSelect id="bk-ref" label="Referred by*" placeholder="Select management member" value={f.referrer}
+                options={data.settings.referrers} error={shown('referrer')} emptyText="No management members yet." configTo="/configuration/sources?tab=referrers" configLabel="Add referrers in Configuration"
+                onChange={(v) => { set('referrer', v); touch('referrer') }} />
+              <InfoBox>
+                <span className="font-semibold text-dark">Calculated amount:</span>{' '}
+                <span className="nums font-medium text-dark">{calculated > 0 ? formatINR(calculated) : '—'}</span>, kept for management reporting.
+                {' '}Set the final amount in Payment: it can be reduced, increased or ₹0 for a complimentary stay.
+              </InfoBox>
+            </div>
+          )}
+        </Section>
+
+        {/* Notes */}
+        <Section title="Notes">
           <label htmlFor="bk-notes" className={labelCls}>Special requests and staff instructions</label>
           <textarea id="bk-notes" rows={3} className={fieldAreaCls} value={f.notes} placeholder="Anything to remember about this booking…"
             onChange={(e) => set('notes', e.target.value)} />
@@ -506,21 +525,27 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
         <div className={`${refCardCls} p-5 sm:p-6`}>
           <div className={capsLabelCls}>Booking summary</div>
           <dl className="mt-3 space-y-3 text-[15px]">
-            <SummaryRow label={rooms.length > 1 ? `Rooms (${rooms.length})` : 'Room'} value={roomText} />
-            {rooms.length > 1 && datesOk && calculated > 0 && (
-              <ul className="space-y-1 rounded-xl bg-canvas px-3 py-2.5 text-[13px] text-slate-600" aria-label="Room-wise amount">
-                {rooms.map((r) => {
-                  const p = priced(r)
-                  const amount = p?.amount ?? 0
-                  // one rate for every night reads "₹4,000 × 2"; mixed weekday / weekend / seasonal nights show the night count
-                  const even = !!p && p.uniform
+            <SummaryRow label={f.allProperty ? `Rooms (${rooms.length})` : rooms.length > 1 ? `Rooms (${rooms.length})` : 'Room'} value={roomText} />
+            {datesOk && lines.length > 0 && total > 0 && (
+              <ul className="space-y-1.5 rounded-xl bg-canvas px-3 py-2.5 text-[13px] text-slate-600" aria-label="Room-wise amount">
+                {lines.map((l, i) => {
+                  // the rate as charged: it follows the total amount like the room's amount
+                  const shownRate = calculated > 0 && total !== calculated ? Math.round((l.rate * total) / calculated) : l.rate
                   return (
-                    <li key={r} className="flex justify-between gap-3">
-                      <span className="min-w-0 truncate">{r} <span className="nums text-slate-500">· {even ? `${formatINR(p!.average)} × ${nights}` : plural(nights, 'night', 'nights')}</span></span>
-                      <span className="nums shrink-0 font-medium text-dark">{formatINR(amount)}</span>
+                    <li key={l.room} className="flex justify-between gap-3">
+                      <span className="min-w-0">
+                        <span className="font-medium text-dark">{l.room}</span>
+                        <span className="nums text-slate-500"> · {shownRate > 0 ? `${formatINR(shownRate)} ${lineRateUnit(l.type)}${l.uniform ? '' : ' avg'} × ` : ''}{lineQtyText(l)}</span>
+                      </span>
+                      <span className="nums shrink-0 font-medium text-dark">{formatINR(amounts[i])}</span>
                     </li>
                   )
                 })}
+                {calculated > 0 && total !== calculated && (
+                  <li className="border-t border-[#e6e1d6] pt-1.5 text-[12px] text-slate-500">
+                    Rates {total > calculated ? 'up' : 'down'} {Math.abs(Math.round(((total - calculated) / calculated) * 1000) / 10)}% to match the total amount (calculated {formatINR(calculated)}).
+                  </li>
+                )}
               </ul>
             )}
             <SummaryRow label="Stay" value={stayText} />
@@ -552,6 +577,26 @@ export function BookingForm({ booking, initialRoom, initialCheckIn, submitLabel,
   )
 }
 
+/** The rate that applies on each night of the stay: a season, the weekend or the weekday rate. */
+function NightRates({ nights }: { nights: { date: string; label: string; kind: 'season' | 'weekend' | 'weekday' }[] }) {
+  const day = (iso: string) => parseISO(iso).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
+  const look = { season: 'bg-[#f6ead2] text-[#7a4f0e]', weekend: 'bg-[#e3efe6] text-[#24603e]', weekday: 'bg-canvas text-slate-600' }
+  const shown = nights.slice(0, 14)
+  return (
+    <div className="mt-4">
+      <div className="mb-1.5 text-xs text-slate-500"><span className="font-semibold uppercase tracking-[0.12em]">Rate for each night</span> · from Configuration → Rooms</div>
+      <ul className="flex flex-wrap gap-1.5" aria-label="Rate for each night">
+        {shown.map((n) => (
+          <li key={n.date} className={`nums rounded-lg px-2.5 py-1 text-[13px] ${look[n.kind]}`}>
+            {day(n.date)} · <span className="font-medium">{n.label}</span>
+          </li>
+        ))}
+        {nights.length > shown.length && <li className="px-1 py-1 text-[13px] text-slate-500">+{nights.length - shown.length} more nights</li>}
+      </ul>
+    </div>
+  )
+}
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className={`${refCardCls} p-5 sm:p-6`}>
@@ -575,7 +620,7 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
 }
 
 /** Agent / OTA platform / referrer picker: active entries from Configuration (plus the saved one). */
-function DetailSelect({ id, label, placeholder, value, options, error, emptyText, configTab, configLabel, onChange }: {
+function DetailSelect({ id, label, placeholder, value, options, error, emptyText, configTo, configLabel, onChange }: {
   id: string
   label: string
   placeholder: string
@@ -583,7 +628,7 @@ function DetailSelect({ id, label, placeholder, value, options, error, emptyText
   options: NamedOption[]
   error?: string
   emptyText: string
-  configTab: string
+  configTo: string
   configLabel: string
   onChange: (v: string) => void
 }) {
@@ -595,7 +640,7 @@ function DetailSelect({ id, label, placeholder, value, options, error, emptyText
         <span className={labelCls}>{label}</span>
         <InfoBox>
           {emptyText}{' '}
-          <Link to={`/configuration?tab=${configTab}`} className="font-medium text-dark underline underline-offset-2">{configLabel}</Link>
+          <Link to={configTo} className="font-medium text-dark underline underline-offset-2">{configLabel}</Link>
         </InfoBox>
         {error && <p className="mt-1.5 text-[13px] text-red-700">{error}</p>}
       </div>

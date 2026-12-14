@@ -241,6 +241,11 @@ export interface RoomShare { room: string; rate: number; amount: number }
 export function roomShares(b: Booking, data?: Pick<AppData, 'villaOverrides'>): RoomShare[] {
   if (b.villa === FULL_PROPERTY) return [{ room: FULL_PROPERTY, rate: 0, amount: b.total }]
   const rooms = bookingRooms(b.villa)
+  // Bookings with room lines: each room's amount as charged (it follows the booking total)
+  const lines = b.roomLines ?? []
+  if (lines.length === rooms.length && lines.length > 0 && lines.reduce((s, l) => s + l.amount, 0) === b.total) {
+    return lines.map((l) => ({ room: l.room, rate: l.rate, amount: l.amount }))
+  }
   if (rooms.length === 0) return []
   const current = (r: string) => data?.villaOverrides[r]?.baseRate ?? ROOMS.find((x) => x.name === r)?.baseRate ?? 0
   const rates = rooms.map((r) => b.roomRates?.[r] ?? current(r))

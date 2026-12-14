@@ -237,7 +237,7 @@ export function AgentDetails() {
         title={title}
         subtitle="B2B Agent Details"
         back={{ to: '/expenses?tab=b2b', label: 'Back to Expenses' }}
-        actions={agent && can(user, 'manage_config') ? <Link to="/configuration?tab=agents" className={outlineBtnCls}>Edit in Configuration</Link> : undefined}
+        actions={agent && can(user, 'manage_config') ? <Link to="/configuration/vendors?tab=agents" className={outlineBtnCls}>Edit in Configuration</Link> : undefined}
       />
       <Profile fields={[
         ['Agent name', title],

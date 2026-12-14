@@ -133,9 +133,11 @@ export function RoomsSettings() {
     <div className="space-y-7">
       <LegacyRooms />
       <p className="text-[15px] text-slate-600">
-        Nightly prices are set per room category in{' '}
-        <Link to="/configuration?tab=pricing" className="font-medium text-dark underline underline-offset-2">Room pricing</Link>{' '}
-        (weekday, weekend and seasonal rates). A room's base rate here is only used when its category has no standard rate there.
+        Each room's rates are set in{' '}
+        <Link to="/configuration/rooms?tab=rates" className="font-medium text-dark underline underline-offset-2">Weekday &amp; weekend</Link>{' '}
+        and{' '}
+        <Link to="/configuration/rooms?tab=seasons" className="font-medium text-dark underline underline-offset-2">Seasonal rates</Link>.
+        A room's base rate here is only used on nights when it has no rate there.
         {!canEdit && ' You have read-only access to room settings.'}
       </p>
       {roomsByCategory().map((g) => (

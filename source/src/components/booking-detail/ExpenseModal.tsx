@@ -30,7 +30,7 @@ function SetupHint({ what, tab, label }: { what: string; tab: string; label: str
     <p className="rounded-xl bg-due-soft px-3.5 py-3 text-sm text-due">
       No {what} configured yet.{' '}
       {can(user, 'manage_config')
-        ? <>Add them in <Link to={`/configuration?tab=${tab}`} className="font-semibold underline underline-offset-2">Configuration → {label}</Link>.</>
+        ? <>Add them in <Link to={tab} className="font-semibold underline underline-offset-2">Configuration → {label}</Link>.</>
         : <>Ask an administrator to add them in Configuration → {label}.</>}
     </p>
   )
@@ -143,7 +143,7 @@ function AddExpensesModal({ booking, onClose }: { booking: Booking; onClose: () 
           disabled={busy}
         />
 
-        {category === 'Food' && (menu.length === 0 ? <SetupHint what="menu items" tab="menu" label="Restaurant menu" /> : (
+        {category === 'Food' && (menu.length === 0 ? <SetupHint what="menu items" tab="/configuration/restaurant" label="Restaurant" /> : (
           <div>
             {menu.length >= SEARCH_FROM && (
               <div className="relative mb-2.5">
@@ -189,7 +189,7 @@ function AddExpensesModal({ booking, onClose }: { booking: Booking; onClose: () 
           </div>
         ))}
 
-        {category === 'Conference Hall' && (halls.length === 0 ? <SetupHint what="Conference Hall rates" tab="hall" label="Conference Hall" /> : (
+        {category === 'Conference Hall' && (halls.length === 0 ? <SetupHint what="Conference Hall rates" tab="/configuration/expenses" label="Expenses" /> : (
           <div className="space-y-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
@@ -369,7 +369,7 @@ function EditExpenseModal({ booking, charge, onClose }: { booking: Booking; char
           disabled={busy}
         />
 
-        {category === 'Food' && (menu.length === 0 ? <SetupHint what="menu items" tab="menu" label="Restaurant menu" /> : (
+        {category === 'Food' && (menu.length === 0 ? <SetupHint what="menu items" tab="/configuration/restaurant" label="Restaurant" /> : (
           <>
             <div>
               <label className={labelCls} htmlFor="exp-item">Item</label>
@@ -391,7 +391,7 @@ function EditExpenseModal({ booking, charge, onClose }: { booking: Booking; char
           </>
         ))}
 
-        {category === 'Conference Hall' && (halls.length === 0 ? <SetupHint what="Conference Hall rates" tab="hall" label="Conference Hall" /> : (
+        {category === 'Conference Hall' && (halls.length === 0 ? <SetupHint what="Conference Hall rates" tab="/configuration/expenses" label="Expenses" /> : (
           <>
             <div>
               <label className={labelCls} htmlFor="exp-hours">Time / duration</label>

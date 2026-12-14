@@ -193,8 +193,8 @@ export function InventoryOverview() {
                         <>
                           No stock items yet.{' '}
                           {canMaster
-                            ? <>Add them in <Link to="/configuration?tab=inventory" className={linkCls}>Configuration → Inventory Master</Link>.</>
-                            : 'Items are added by an administrator in Configuration → Inventory Master.'}
+                            ? <>Add them in <Link to="/configuration/inventory" className={linkCls}>Configuration → Inventory</Link>.</>
+                            : 'Items are added by an administrator in Configuration → Inventory.'}
                         </>
                       )}
                   </td>

@@ -86,6 +86,25 @@ export interface Booking {
   feedbackToken?: string // guest feedback link token ('' until a link is created)
   /** Nightly rate of each room when booked ({ Haven: 6500, … }): splits a group booking's revenue by room. */
   roomRates?: Record<string, number>
+  /** One line per room: how it is booked, its rate, quantity and the amount charged ([] on older bookings). */
+  roomLines?: RoomLine[]
+  /** Booked with "Book all property": every room that was free. */
+  allProperty?: boolean
+}
+
+/** How a room is booked: a room by the night, a dormitory in full or by the bed, the Party Hall for the day or by the hour. */
+export type RoomLineType = 'room' | 'dorm-full' | 'dorm-partial' | 'hall-day' | 'hall-hourly'
+
+/** One room of a booking (Booking details → Room breakup). */
+export interface RoomLine {
+  room: string
+  type: RoomLineType
+  rate: number // unit rate (₹ per night, per bed per night or per hour; the average when nights differ)
+  nights: number
+  guests?: number // dorm-partial: beds booked
+  hours?: number // hall-hourly
+  calc: number // amount worked out from Configuration → Rooms
+  amount: number // amount charged: follows the booking total
 }
 
 export interface Expense {
@@ -211,7 +230,32 @@ export interface HallRate {
   hours: number // 1, 2, 3…
   price: number
 }
-/** Standard nightly price of a room category (Configuration → Room pricing). 0 = not set. */
+/** Weekday and weekend rate of one price unit (Configuration → Rooms → Weekday & weekend). 0 = not set.
+ *  A unit is a room's own rate ("Haven", "Dorm 1" in full, "Party Hall" for the full day), the per-bed
+ *  rate of a dormitory ("Dorm 1#bed") or the per-hour rate of the hall ("Party Hall#hour"). */
+export interface UnitRate {
+  unit: string
+  weekday: number
+  weekend: number
+}
+/** A season (Configuration → Rooms → Seasonal rates): dates and a rate for each unit it changes. */
+export interface Season {
+  id: string
+  name: string
+  from: string // first night / day
+  to: string // last night / day
+  rates: Record<string, number> // unit → rate; units left out keep their weekday / weekend rate
+}
+/** Configuration → Employees: picked on Emp Salary expenses. */
+export interface Employee {
+  id: string
+  name: string
+  code: string // EMP-014 ('' = none)
+  designation: string
+  phone: string
+  active: boolean
+}
+/** Standard nightly price of a room category (before per-room rates; kept for older data). 0 = not set. */
 export interface StandardRate {
   category: string // a room category: Premium, Suite Rooms, Dormitory, Party Hall
   weekday: number
@@ -236,6 +280,9 @@ export interface AppSettings {
   standardRates: StandardRate[] // weekday / weekend price per room category
   seasonalRates: SeasonalRate[] // dated prices per room category; win over weekday / weekend
   weekendNights: number[] // nights priced at the weekend rate (0 = Sunday … 6 = Saturday)
+  unitRates: UnitRate[] // weekday / weekend rate of every room, dormitory bed and hall hour
+  seasons: Season[] // dated rates; win over weekday / weekend
+  employees: Employee[]
 }
 export type SettingsKey = keyof AppSettings
 

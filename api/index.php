@@ -195,6 +195,12 @@ try {
     foreach ($rates as $room => $rate) {
       if (in_array((string)$room, $rooms, true) && is_numeric($rate) && $rate >= 0) $roomRates[(string)$room] = (int)round((float)$rate);
     }
+    // One line per room (booking type, rate, quantity, amount). Kept on an edit that leaves the rooms as they
+    // are and sends none (older admin versions); their amounts then follow the new total.
+    $lines = [];
+    if (array_key_exists('roomLines', $b)) $lines = clean_room_lines($b['roomLines'], $rooms, $total);
+    elseif ($cur && $villa === $cur['villa']) $lines = clean_room_lines(room_lines_of($cur['room_lines'] ?? null), $rooms, $total);
+    $allProperty = array_key_exists('allProperty', $b) ? !empty($b['allProperty']) : ($cur && $villa === $cur['villa'] && (int)($cur['all_property'] ?? 0) === 1);
     return [
       'guest' => mb_substr($guest, 0, 160), 'phone' => mb_substr($phone, 0, 40),
       'alt_phone' => (trim((string)$pick('altPhone', 'alt_phone')) ?: null), 'email' => (trim((string)$pick('email', 'email')) ?: null),
@@ -205,6 +211,8 @@ try {
       'source_detail' => ($detail !== '' ? mb_substr($detail, 0, 120) : null), 'commission' => $commission,
       'notes' => (trim((string)$pick('notes', 'notes')) ?: null),
       'room_rates' => $roomRates ? json_encode($roomRates) : null,
+      'room_lines' => $lines ? json_encode($lines, JSON_UNESCAPED_UNICODE) : null,
+      'all_property' => $allProperty ? 1 : 0,
     ];
   };
   $methodOf = fn($m) => mb_substr(trim((string)($m ?? '')), 0, 20);
@@ -277,7 +285,7 @@ try {
         if (array_key_exists($key, $b) && (!is_scalar($b[$key]) || trim((string)$b[$key]) !== (string)$cur[$col])) fail("The guest is in-house, so only the guest details can be edited (not the $label).");
       }
       // everything but the guest details stays as it is
-      foreach (['villa', 'check_in', 'check_out', 'guests', 'adults', 'kids', 'total', 'original_total', 'source', 'source_detail', 'commission', 'notes', 'room_rates'] as $col) {
+      foreach (['villa', 'check_in', 'check_out', 'guests', 'adults', 'kids', 'total', 'original_total', 'source', 'source_detail', 'commission', 'notes', 'room_rates', 'room_lines', 'all_property'] as $col) {
         $f[$col] = $cur[$col] ?? null;
       }
       unset($b['advance'], $b['b2bCommission']);

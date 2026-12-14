@@ -18,7 +18,8 @@ import { ExpenseDetail } from './pages/ExpenseDetail'
 import { AgentDetails, VendorDetails } from './pages/PayeeDetails'
 import { Reports } from './pages/Reports'
 import { UsersAndRoles } from './pages/UsersAndRoles'
-import { Configuration } from './pages/Configuration'
+import { Configuration, ConfigurationIndex } from './pages/Configuration'
+import { SeasonForm } from './pages/SeasonForm'
 import { Rating } from './pages/Rating'
 import { InventoryOverview } from './pages/inventory/InventoryOverview'
 import { AddStock } from './pages/inventory/AddStock'
@@ -66,14 +67,17 @@ export default function App() {
           <Route path="reports" element={<RequireRight right="view_reports"><Reports /></RequireRight>} />
           <Route path="financial-overview" element={<RequireRight right="view_accounting"><Accounting /></RequireRight>} />
           <Route path="users" element={<RequireRight right="view_users"><UsersAndRoles /></RequireRight>} />
-          <Route path="configuration" element={<RequireRight right={['view_villas', 'manage_config']}><Configuration /></RequireRight>} />
+          <Route path="configuration" element={<RequireRight right={['view_villas', 'manage_config']}><ConfigurationIndex /></RequireRight>} />
+          <Route path="configuration/rooms/seasons/new" element={<RequireRight right="edit_villas"><SeasonForm key="new" /></RequireRight>} />
+          <Route path="configuration/rooms/seasons/:id" element={<RequireRight right="edit_villas"><SeasonForm key="edit" /></RequireRight>} />
+          <Route path="configuration/:section" element={<RequireRight right={['view_villas', 'manage_config']}><Configuration /></RequireRight>} />
           <Route path="rating" element={<RequireRight right="view_ratings"><Rating /></RequireRight>} />
           <Route path="inventory/returns" element={<RequireRight right="edit_inventory"><ReturnItems /></RequireRight>} />
           {/* Older links */}
           <Route path="accounting" element={<Navigate to="/financial-overview" replace />} />
           <Route path="roles" element={<Navigate to="/users?tab=roles" replace />} />
-          <Route path="rooms" element={<Navigate to="/configuration?tab=rooms" replace />} />
-          <Route path="invoice" element={<Navigate to="/configuration?tab=invoice" replace />} />
+          <Route path="rooms" element={<Navigate to="/configuration/rooms" replace />} />
+          <Route path="invoice" element={<Navigate to="/configuration/invoice" replace />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Route>

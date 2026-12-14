@@ -47,6 +47,7 @@ export function emptySettings(): AppSettings {
   return {
     agents: [], otaPlatforms: [], referrers: [], menuItems: [], hallRates: [], departments: [],
     standardRates: [], seasonalRates: [], weekendNights: [5, 6], // Friday and Saturday nights until changed
+    unitRates: [], seasons: [], employees: [],
   }
 }
 /** Older servers send bookings without these lists. */

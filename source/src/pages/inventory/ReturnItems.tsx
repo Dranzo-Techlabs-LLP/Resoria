@@ -192,7 +192,7 @@ export function ReturnItems() {
               <p className="mt-4 rounded-xl bg-due-soft px-4 py-3 text-sm text-due">
                 No departments are set up yet, so returns can’t be recorded.{' '}
                 {canMaster
-                  ? <>Add them in <Link to="/configuration?tab=departments" className={linkCls}>Configuration → Departments</Link>.</>
+                  ? <>Add them in <Link to="/configuration/departments" className={linkCls}>Configuration → Departments</Link>.</>
                   : 'Ask an administrator to add them in Configuration → Departments.'}
               </p>
             )}
@@ -395,8 +395,8 @@ export function ReturnItems() {
                     <td colSpan={4} className="px-4 py-12 text-center text-[15px] text-slate-500">
                       {loading && !items.length ? 'Loading…'
                         : hasReusable ? 'Nothing is in use right now — every issued piece has come back.'
-                        : canMaster ? <>No reusable items yet. Tick “Reusable” on linen items in <Link to="/configuration?tab=inventory" className={linkCls}>Configuration → Inventory Master</Link>.</>
-                        : 'No reusable items yet. An administrator can mark linen items as Reusable in Configuration → Inventory Master.'}
+                        : canMaster ? <>No reusable items yet. Tick “Reusable” on linen items in <Link to="/configuration/inventory" className={linkCls}>Configuration → Inventory</Link>.</>
+                        : 'No reusable items yet. An administrator can mark linen items as Reusable in Configuration → Inventory.'}
                     </td>
                   </tr>
                 )}

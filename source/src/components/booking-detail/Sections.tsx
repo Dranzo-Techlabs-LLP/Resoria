@@ -6,12 +6,15 @@ import {
   isInHouse, nightsOf, paymentType, roomLabel, roomShares, sourceType,
 } from '../../lib/booking'
 import { fmtDate, fmtDateShort, formatINR } from '../../lib/format'
+import { FULL_PROPERTY, bookingRooms } from '../../lib/config'
+import { lineQtyText, lineRateUnit, lineTypeLabel } from '../../lib/pricing'
 import { useStore } from '../../data/store'
+import { Modal } from '../ui/Modal'
 import { PaymentTypeTag, Pill } from '../ui/Pill'
-import { linkCls, refCardCls, solidBtnCls } from '../styles'
+import { linkCls, outlineBtnCls, refCardCls, solidBtnCls } from '../styles'
 import { chargesInOrder, datePart, receiptsOf, tdCls, thCls, timePart } from './helpers'
 import { Dash, DetailCard, Info } from './parts'
-import type { Booking, BookingCharge } from '../../types'
+import type { Booking, BookingCharge, RoomLine } from '../../types'
 
 const enc = encodeURIComponent
 
@@ -153,7 +156,7 @@ export function StayDetailsCard({ booking: b }: { booking: Booking }) {
   return (
     <DetailCard title="Stay details">
       <div className="grid grid-cols-2 gap-x-6 gap-y-6 @lg:grid-cols-4">
-        <Info label="Room">{roomLabel(b.villa) || <Dash />}</Info>
+        <Info label="Room"><RoomLink booking={b} /></Info>
         <Info label="Check-in" sub={when(inDate, b.checkedInAt, CHECK_IN_TIME)}><span className="nums">{fmtDateShort(inDate)}</span></Info>
         <Info label="Check-out" sub={when(outDate, b.checkedOutAt, CHECK_OUT_TIME)}><span className="nums">{fmtDateShort(outDate)}</span></Info>
         <Info label="Nights"><span className="nums">{nights}</span></Info>
@@ -161,55 +164,80 @@ export function StayDetailsCard({ booking: b }: { booking: Booking }) {
         <Info label="Kids"><span className="nums">{b.kids ?? 0}</span></Info>
         <SourceInfo booking={b} />
       </div>
-      <RoomWiseTable booking={b} />
     </DetailCard>
   )
 }
 
-/** Group booking: one line per room with its share of the room amount (payments stay on the one booking). */
-function RoomWiseTable({ booking: b }: { booking: Booking }) {
-  const { data } = useStore()
-  const shares = roomShares(b, data)
-  if (shares.length < 2) return null
-  const nights = nightsOf(b)
+/** "All property (14) ›", "Dorm 1 · Party Hall ›": opens the room breakup. */
+function RoomLink({ booking: b }: { booking: Booking }) {
+  const [open, setOpen] = useState(false)
+  const rooms = bookingRooms(b.villa)
+  if (!rooms.length) return <Dash />
+  const text = b.allProperty || b.villa === FULL_PROPERTY ? `All property (${rooms.length})` : rooms.length === 1 ? roomLabel(b.villa) : rooms.join(' · ')
   return (
-    <div className="mt-6 border-t border-[#efece4] pt-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Rooms in this booking · {shares.length}</div>
-        <div className="text-[13px] text-slate-500">One bill and one payment ledger for the group</div>
-      </div>
-      <div className="mt-2 overflow-x-auto">
-        <table className="w-full min-w-[420px] border-collapse text-[15px]">
+    <>
+      <button type="button" onClick={() => setOpen(true)} className={`${linkCls} text-left`} aria-haspopup="dialog">
+        {text} <span aria-hidden="true">›</span>
+      </button>
+      {open && <RoomBreakupModal booking={b} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+/** Room breakup: each room with how it is booked, its rate, quantity and the amount charged (after any edited total). */
+function RoomBreakupModal({ booking: b, onClose }: { booking: Booking; onClose: () => void }) {
+  const { data } = useStore()
+  const nights = nightsOf(b)
+  const saved = b.roomLines ?? []
+  const rooms = bookingRooms(b.villa)
+  const lines: RoomLine[] = saved.length === rooms.length && saved.length > 0
+    ? saved
+    : roomShares(b, data).map((s) => ({ room: s.room, type: 'room' as const, rate: Math.round(s.amount / Math.max(1, nights)), nights, calc: s.amount, amount: s.amount }))
+  const sum = lines.reduce((t, l) => t + l.amount, 0)
+  const calc = lines.reduce((t, l) => t + l.calc, 0)
+  // the rate as charged: when the total was changed every room's rate moved by the same percentage
+  const charged = (l: RoomLine) => (calc > 0 && sum !== calc ? Math.round((l.rate * sum) / calc) : l.rate)
+  return (
+    <Modal title="Room breakup" subtitle={`${b.guest} · ${b.ref}`} onClose={onClose} size="lg">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[460px] border-collapse text-[15px]">
           <thead>
             <tr className="text-left text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
               <th className="py-2 pr-3 font-semibold">Room</th>
-              <th className="py-2 pr-3 text-right font-semibold">Rate / night</th>
-              <th className="py-2 pr-3 text-right font-semibold">Nights</th>
-              <th className="py-2 text-right font-semibold">Room amount</th>
+              <th className="py-2 pr-3 font-semibold">Booking type</th>
+              <th className="py-2 pr-3 text-right font-semibold">Rate</th>
+              <th className="py-2 pr-3 text-right font-semibold">Quantity</th>
+              <th className="py-2 text-right font-semibold">Amount</th>
             </tr>
           </thead>
           <tbody>
-            {shares.map((s) => (
-              <tr key={s.room} className="border-t border-[#efece4]">
-                <td className="py-2.5 pr-3 font-medium text-dark">{s.room}</td>
-                <td className="nums py-2.5 pr-3 text-right text-slate-600">{s.rate > 0 ? formatINR(s.rate) : '—'}</td>
-                <td className="nums py-2.5 pr-3 text-right text-slate-600">{nights}</td>
-                <td className="nums py-2.5 text-right font-semibold text-dark">{formatINR(s.amount)}</td>
+            {lines.map((l) => (
+              <tr key={l.room} className="border-t border-[#efece4]">
+                <td className="py-2.5 pr-3 font-medium text-dark">{l.room}</td>
+                <td className="py-2.5 pr-3 text-slate-600">{lineTypeLabel(l.type)}</td>
+                <td className="nums py-2.5 pr-3 text-right text-slate-600">{l.rate > 0 ? <>{formatINR(charged(l))} <span className="text-[13px] text-slate-500">{lineRateUnit(l.type)}</span></> : '—'}</td>
+                <td className="nums py-2.5 pr-3 text-right text-slate-600">{lineQtyText(l)}</td>
+                <td className="nums py-2.5 text-right font-semibold text-dark">{formatINR(l.amount)}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr className="border-t border-[#e6e1d6]">
-              <td colSpan={3} className="py-2.5 pr-3 text-right font-semibold text-dark">Booking total</td>
+              <td colSpan={4} className="py-2.5 pr-3 text-right font-semibold text-dark">Total</td>
               <td className="nums py-2.5 text-right font-semibold text-dark">{formatINR(b.total)}</td>
             </tr>
           </tfoot>
         </table>
       </div>
-      {b.originalTotal !== undefined && b.originalTotal !== b.total && (
-        <p className="mt-2 text-[13px] text-slate-500">The booking total differs from the room rates, so each room’s amount is its share of the total by rate.</p>
+      {calc > 0 && sum !== calc && (
+        <p className="mt-3 text-[13px] text-slate-500">
+          The total was changed from {formatINR(calc)} to {formatINR(sum)}, so each room’s rate and amount changed by the same percentage.
+        </p>
       )}
-    </div>
+      <div className="mt-5 flex justify-end">
+        <button type="button" onClick={onClose} className={outlineBtnCls}>Close</button>
+      </div>
+    </Modal>
   )
 }
 

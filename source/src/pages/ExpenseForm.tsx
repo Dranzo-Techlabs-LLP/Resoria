@@ -153,6 +153,15 @@ export function ExpenseForm() {
   const totalOk = Number.isFinite(total) && total > 0
   const isSalary = f.category === 'Emp Salary'
   const fields = CATEGORY_FIELDS[f.category] ?? []
+  // Emp Salary: employees from Configuration → Employees; picking one fills the ID and designation
+  const employees = data.settings.employees.filter((e) => e.active)
+  const pickEmployee = (e: ChangeEvent<HTMLInputElement>) => {
+    const name = e.target.value
+    const emp = employees.find((x) => x.name.toLowerCase() === name.trim().toLowerCase())
+    setF((p) => ({ ...p, employeeName: name, ...(emp ? { employeeId: emp.code || p.employeeId, designation: emp.designation || p.designation } : {}) }))
+    if (errors.employeeName) setErrors((p) => ({ ...p, employeeName: undefined }))
+    setFormError('')
+  }
 
   // Payment numbers for the summary
   const paidNow = editing ? paidBefore
@@ -287,6 +296,13 @@ export function ExpenseForm() {
                 ) : d.kind === 'number' ? (
                   <input type="number" inputMode="decimal" min={0} step={d.k === 'totalItems' ? 1 : 'any'} value={f[d.k]} onChange={set(d.k)}
                     placeholder={d.placeholder} className={inputCls(d.k)} {...aria(d.k)} />
+                ) : d.k === 'employeeName' && employees.length > 0 ? (
+                  <>
+                    <input value={f[d.k]} onChange={pickEmployee} list="exp-employees" placeholder="Pick or type the employee" maxLength={d.max} className={inputCls(d.k)} {...aria(d.k)} />
+                    <datalist id="exp-employees">
+                      {employees.map((x) => <option key={x.id} value={x.name}>{[x.code, x.designation].filter(Boolean).join(' · ')}</option>)}
+                    </datalist>
+                  </>
                 ) : (
                   <input value={f[d.k]} onChange={set(d.k)} placeholder={d.placeholder} maxLength={d.max} className={inputCls(d.k)} {...aria(d.k)} />
                 )))}

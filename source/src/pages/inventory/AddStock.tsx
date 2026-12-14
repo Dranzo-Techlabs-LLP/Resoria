@@ -194,8 +194,8 @@ export function AddStock() {
               <p className="text-sm text-slate-500">
                 Item missing?{' '}
                 {canMaster
-                  ? <>Add it in <Link to="/configuration?tab=inventory" className={linkCls}>Configuration → Inventory Master</Link></>
-                  : 'Ask an administrator to add it in Configuration → Inventory Master.'}
+                  ? <>Add it in <Link to="/configuration/inventory" className={linkCls}>Configuration → Inventory</Link></>
+                  : 'Ask an administrator to add it in Configuration → Inventory.'}
               </p>
             </div>
             {activeItems.length === 0 && (
