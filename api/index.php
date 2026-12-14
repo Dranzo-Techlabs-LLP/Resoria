@@ -582,7 +582,7 @@ try {
     $clean = clean_settings($key, body()['value'] ?? null);
     db()->prepare('INSERT INTO app_settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)')
         ->execute([$key, json_encode($clean, JSON_UNESCAPED_UNICODE)]);
-    json_out(['settings' => settings_payload()]);
+    json_out(['settings' => settings_for($me)]);
   }
 
   // ---------- Inventory ----------

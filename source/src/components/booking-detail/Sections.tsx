@@ -7,7 +7,7 @@ import {
 } from '../../lib/booking'
 import { fmtDate, fmtDateShort, formatINR } from '../../lib/format'
 import { FULL_PROPERTY, bookingRooms } from '../../lib/config'
-import { lineQtyText, lineRateUnit, lineTypeLabel } from '../../lib/pricing'
+import { defaultType, lineQtyText, lineRateUnit, lineTypeLabel } from '../../lib/pricing'
 import { useStore } from '../../data/store'
 import { Modal } from '../ui/Modal'
 import { PaymentTypeTag, Pill } from '../ui/Pill'
@@ -184,22 +184,52 @@ function RoomLink({ booking: b }: { booking: Booking }) {
   )
 }
 
+/**
+ * Bookings saved before room lines existed: each room's share with its booked nightly rate. When every share is
+ * a whole number of nights at that rate, those are the nights booked (they can differ from the stay after an
+ * early check-out); otherwise the rate is the share spread over the stay.
+ */
+function olderLines(b: Booking, data: Parameters<typeof roomShares>[1], nights: number): RoomLine[] {
+  const shares = roomShares(b, data)
+  const counts = shares.map((s) => (s.rate > 0 && s.amount % s.rate === 0 ? s.amount / s.rate : 0))
+  const booked = counts.length > 0 && counts[0] > 0 && counts.every((n) => n === counts[0]) ? counts[0] : 0
+  return shares.map((s) => {
+    const n = booked || Math.max(1, nights)
+    return { room: s.room, type: defaultType(s.room), rate: booked ? s.rate : Math.round(s.amount / n), nights: n, calc: s.amount, amount: s.amount }
+  })
+}
+
 /** Room breakup: each room with how it is booked, its rate, quantity and the amount charged (after any edited total). */
 function RoomBreakupModal({ booking: b, onClose }: { booking: Booking; onClose: () => void }) {
   const { data } = useStore()
   const nights = nightsOf(b)
   const saved = b.roomLines ?? []
   const rooms = bookingRooms(b.villa)
-  const lines: RoomLine[] = saved.length === rooms.length && saved.length > 0
-    ? saved
-    : roomShares(b, data).map((s) => ({ room: s.room, type: 'room' as const, rate: Math.round(s.amount / Math.max(1, nights)), nights, calc: s.amount, amount: s.amount }))
+  const lines: RoomLine[] = saved.length === rooms.length && saved.length > 0 ? saved : olderLines(b, data, nights)
   const sum = lines.reduce((t, l) => t + l.amount, 0)
   const calc = lines.reduce((t, l) => t + l.calc, 0)
   // the rate as charged: when the total was changed every room's rate moved by the same percentage
   const charged = (l: RoomLine) => (calc > 0 && sum !== calc ? Math.round((l.rate * sum) / calc) : l.rate)
   return (
     <Modal title="Room breakup" subtitle={`${b.guest} · ${b.ref}`} onClose={onClose} size="lg">
-      <div className="overflow-x-auto">
+      {/* Phones: one block per room, amount beside the name */}
+      <ul className="divide-y divide-[#efece4] text-[15px] sm:hidden">
+        {lines.map((l) => (
+          <li key={l.room} className="py-2.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="font-medium text-dark">{l.room}</span>
+              <span className="nums font-semibold text-dark">{formatINR(l.amount)}</span>
+            </div>
+            <div className="nums text-[13px] text-slate-500">
+              {lineTypeLabel(l.type)}{l.rate > 0 && <> · {formatINR(charged(l))} {lineRateUnit(l.type)}</>} · {lineQtyText(l)}
+            </div>
+          </li>
+        ))}
+        <li className="flex items-baseline justify-between gap-3 border-t border-[#e6e1d6] py-2.5 font-semibold text-dark">
+          <span>Total</span><span className="nums">{formatINR(b.total)}</span>
+        </li>
+      </ul>
+      <div className="hidden overflow-x-auto sm:block">
         <table className="w-full min-w-[460px] border-collapse text-[15px]">
           <thead>
             <tr className="text-left text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">

@@ -33,7 +33,12 @@ export type ConfigSection = (typeof CONFIG_SECTIONS)[number]['key']
 
 /** Sections a user can open: Inventory needs the inventory right (or configuration). */
 export function configSectionsFor(user: CurrentUser | null) {
-  return CONFIG_SECTIONS.filter((s) => s.key !== 'inventory' || can(user, 'view_inventory') || can(user, 'manage_config'))
+  return CONFIG_SECTIONS.filter((s) => {
+    if (s.key === 'inventory') return can(user, 'view_inventory') || can(user, 'manage_config')
+    // The staff list (names, phones) is only sent to users who can see Expenses or manage configuration
+    if (s.key === 'employees') return can(user, 'view_expenses') || can(user, 'manage_config')
+    return true
+  })
 }
 
 /** Older links (/configuration?tab=…) → their section and tab. */

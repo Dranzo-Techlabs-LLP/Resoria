@@ -105,12 +105,12 @@ export function WeeklyRatesSettings() {
       )}
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[560px] border-collapse text-[15px]">
+        <table className="w-full border-collapse text-[15px] sm:min-w-[560px]">
           <thead>
             <tr className="border-b border-[#eee8dc]">
               <th scope="col" className={thCls}>Room</th>
-              <th scope="col" className={thRight}>Weekday (₹)</th>
-              <th scope="col" className={thRight}>Weekend (₹)</th>
+              <th scope="col" className={`${thRight} pl-2 sm:pl-4`}>Weekday (₹)</th>
+              <th scope="col" className={`${thRight} pl-2 sm:pl-4`}>Weekend (₹)</th>
             </tr>
           </thead>
           {groups.map((g) => (
@@ -120,22 +120,22 @@ export function WeeklyRatesSettings() {
                 const r = rateOf(u.key)
                 return (
                   <tr key={u.key}>
-                    <td className="py-2.5 pr-4"><UnitName unit={u} /></td>
+                    <td className="py-2.5 pr-2 sm:pr-4"><UnitName unit={u} /></td>
                     {draft ? (
                       <>
-                        <td className="py-2 pl-4">
+                        <td className="py-2 pl-2 sm:pl-4">
                           <input type="number" inputMode="numeric" min={0} step={1} value={draft[u.key].weekday} placeholder="Not set"
-                            aria-label={`${u.room} ${u.per} weekday rate`} onChange={(e) => setRow(u.key, { weekday: e.target.value })} className={`${fieldCls} nums ml-auto max-w-[160px] text-right`} />
+                            aria-label={`${u.room} ${u.per} weekday rate`} onChange={(e) => setRow(u.key, { weekday: e.target.value })} className={`${fieldCls} nums ml-auto min-w-[88px] max-w-[160px] px-2.5 text-right sm:px-3.5`} />
                         </td>
-                        <td className="py-2 pl-4">
-                          <input type="number" inputMode="numeric" min={0} step={1} value={draft[u.key].weekend} placeholder="Same as weekday"
-                            aria-label={`${u.room} ${u.per} weekend rate`} onChange={(e) => setRow(u.key, { weekend: e.target.value })} className={`${fieldCls} nums ml-auto max-w-[160px] text-right`} />
+                        <td className="py-2 pl-2 sm:pl-4">
+                          <input type="number" inputMode="numeric" min={0} step={1} value={draft[u.key].weekend} placeholder={draft[u.key].weekday || 'Not set'} title="Leave empty to charge the weekday rate"
+                            aria-label={`${u.room} ${u.per} weekend rate`} onChange={(e) => setRow(u.key, { weekend: e.target.value })} className={`${fieldCls} nums ml-auto min-w-[88px] max-w-[160px] px-2.5 text-right sm:px-3.5`} />
                         </td>
                       </>
                     ) : (
                       <>
-                        <td className="py-2.5 pl-4 text-right">{shown(r?.weekday) ?? <span className="text-slate-500">Not set</span>}</td>
-                        <td className="py-2.5 pl-4 text-right">{shown(r?.weekend) ?? <span className="text-slate-500">{r?.weekday ? 'Same as weekday' : 'Not set'}</span>}</td>
+                        <td className="py-2.5 pl-2 text-right sm:pl-4">{shown(r?.weekday) ?? <span className="text-slate-500">Not set</span>}</td>
+                        <td className="py-2.5 pl-2 text-right sm:pl-4">{shown(r?.weekend) ?? <span className="text-slate-500">{r?.weekday ? 'Same as weekday' : 'Not set'}</span>}</td>
                       </>
                     )}
                   </tr>

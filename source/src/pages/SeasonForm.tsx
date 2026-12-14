@@ -141,12 +141,12 @@ export function SeasonForm() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] border-collapse text-[15px]">
+              <table className="w-full border-collapse text-[15px] sm:min-w-[520px]">
                 <thead>
                   <tr className="border-b border-[#eee8dc]">
                     <th scope="col" className={thCls}>Room</th>
-                    <th scope="col" className={thRight}>{base === 'weekend' ? 'Weekend' : 'Weekday'} rate</th>
-                    <th scope="col" className={thRight}>Season rate (₹)</th>
+                    <th scope="col" className={`${thRight} hidden sm:table-cell`}>{base === 'weekend' ? 'Weekend' : 'Weekday'} rate</th>
+                    <th scope="col" className={thRight}>Season (₹)</th>
                   </tr>
                 </thead>
                 {groups.map((g) => (
@@ -156,12 +156,15 @@ export function SeasonForm() {
                       const b = baseRate(u.key)
                       return (
                         <tr key={u.key}>
-                          <td className="py-2.5 pr-4"><UnitName unit={u} /></td>
-                          <td className="nums py-2.5 pl-4 text-right text-slate-500">{b > 0 ? formatINR(b) : 'Not set'}</td>
-                          <td className="py-2 pl-4">
+                          <td className="py-2.5 pr-3 sm:pr-4">
+                            <UnitName unit={u} />
+                            <div className="nums text-[13px] text-slate-500 sm:hidden">{base === 'weekend' ? 'Weekend' : 'Weekday'} {b > 0 ? formatINR(b) : 'not set'}</div>
+                          </td>
+                          <td className="nums hidden py-2.5 pl-4 text-right text-slate-500 sm:table-cell">{b > 0 ? formatINR(b) : 'Not set'}</td>
+                          <td className="py-2 pl-2 sm:pl-4">
                             <input type="number" inputMode="numeric" min={0} step={1} value={rates[u.key]} placeholder="No change"
                               aria-label={`${unitLabel(u.key)} season rate`} onChange={(e) => setRates({ ...rates, [u.key]: e.target.value })}
-                              className={`${fieldCls} nums ml-auto max-w-[160px] text-right`} />
+                              className={`${fieldCls} nums ml-auto w-[120px] text-right sm:w-full sm:max-w-[160px]`} />
                           </td>
                         </tr>
                       )

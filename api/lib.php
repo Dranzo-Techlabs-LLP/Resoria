@@ -525,7 +525,7 @@ function bootstrap_payload(?array $me = null): array {
     'roles'         => $roles,
     'invoice'       => $invoice,
     'villaOverrides' => (object)$overrides,   // force {} not [] when empty
-    'settings'      => settings_payload(),
+    'settings'      => settings_for($me),
     'inventory'     => inventory_payload(),
     'ratings'       => array_map('Weland\\rating_shape', $pdo->query('SELECT * FROM ratings ORDER BY date DESC, created_at DESC')->fetchAll()),
   ];
@@ -1075,6 +1075,13 @@ function clean_room_lines($value, array $rooms, int $total): array {
 function room_lines_of(?string $json): array {
   $v = json_decode((string)$json, true);
   return is_array($v) ? array_values(array_filter($v, 'is_array')) : [];
+}
+
+/** The settings as $me may see them: the staff list (names, phones) only with view_expenses or manage_config. */
+function settings_for(?array $me): array {
+  $out = settings_payload();
+  if ($me !== null && !array_intersect(['view_expenses', 'manage_config'], role_rights($me['role']))) $out['employees'] = [];
+  return $out;
 }
 
 function settings_payload(): array {
